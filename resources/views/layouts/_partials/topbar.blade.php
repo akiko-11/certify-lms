@@ -82,7 +82,7 @@
                 </button>
             </x-slot:trigger>
 
-            @if (Route::has('settings.profile.edit'))
+            @if (Route::has('settings.profile.edit') && $user->can('settings.profile.access'))
                 <x-dropdown.item :href="route('settings.profile.edit')" icon="user-circle">プロフィール</x-dropdown.item>
             @endif
             @if (Route::has('logout'))

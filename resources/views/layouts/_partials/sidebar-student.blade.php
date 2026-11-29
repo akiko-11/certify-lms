@@ -16,7 +16,9 @@
 
         <x-nav.section title="共通" :routes="['notifications.index', 'settings.profile.edit']" />
         <x-nav.item route="notifications.index" icon="bell" label="通知" />
-        <x-nav.item route="settings.profile.edit" icon="cog-6-tooth" label="設定" />
+        @can('settings.profile.access')
+            <x-nav.item route="settings.profile.edit" icon="cog-6-tooth" label="設定" />
+        @endcan
     </x-nav.sidebar>
 
     <div class="px-3 pb-4 pt-3 border-t border-subtle shrink-0">

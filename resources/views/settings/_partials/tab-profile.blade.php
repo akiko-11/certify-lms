@@ -52,6 +52,7 @@
                     label="固定面談 URL"
                     type="url"
                     :value="old('meeting_url', $user->meeting_url)"
+                    :required="true"
                     placeholder="https://meet.google.com/xxx-yyyy-zzz"
                     hint="受講生との面談に使う Web 会議 URL を登録します(Google Meet / Zoom 等)"
                     autocomplete="url"

@@ -32,7 +32,7 @@
                     $latestMessage = $room->latestMessage;
                 @endphp
                 <li class="flex gap-2.5 py-2.5 border-b border-subtle last:border-b-0">
-                    <x-avatar :name="$student?->name ?? '受講生'" size="md" />
+                    <x-avatar :src="$student?->avatar_url" :name="$student?->name ?? '受講生'" size="md" />
                     <div class="flex-1 min-w-0">
                         <div class="flex justify-between items-baseline gap-2">
                             <p class="text-sm font-semibold text-ink-900 truncate">

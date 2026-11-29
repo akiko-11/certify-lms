@@ -59,5 +59,16 @@ class ChatMessageSentTest extends TestCase
         $this->assertSame($message->chat_room_id, $payload['chat_room_id']);
         $this->assertSame($message->sender_user_id, $payload['sender_user_id']);
         $this->assertArrayHasKey('created_at', $payload);
+        $this->assertArrayHasKey('sender_avatar_url', $payload);
+        $this->assertNull($payload['sender_avatar_url']);
+    }
+
+    public function test_broadcast_with_includes_the_senders_avatar_when_set(): void
+    {
+        $message = ChatMessage::factory()->fromStudent()->create();
+        $message->sender->update(['avatar_url' => '/images/demo/avatars/coach.png']);
+        $event = new ChatMessageSent($message);
+
+        $this->assertSame('/images/demo/avatars/coach.png', $event->broadcastWith()['sender_avatar_url']);
     }
 }

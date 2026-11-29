@@ -63,6 +63,7 @@ class UserSeeder extends Seeder
             ->state([
                 'name' => 'コーチ太郎',
                 'email' => 'coach@certify-lms.test',
+                'avatar_url' => '/images/demo/avatars/coach.png',
                 'password' => $defaultPassword,
                 'status' => UserStatus::InProgress->value,
                 'bio' => '5 年以上のコーチング経験。基本情報・応用情報を中心に指導。',
