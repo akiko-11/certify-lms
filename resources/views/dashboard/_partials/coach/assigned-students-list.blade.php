@@ -30,7 +30,7 @@
                 @endphp
                 <li class="grid items-center gap-3.5 px-5 py-3 border-b border-subtle last:border-b-0 hover:bg-surface-canvas/60"
                     style="grid-template-columns: auto 1fr auto auto;">
-                    <x-avatar :name="$enrollment->user->name" size="md" />
+                    <x-avatar :src="$enrollment->user->avatar_url" :name="$enrollment->user->name" size="md" />
                     <div class="min-w-0">
                         <p class="text-sm font-semibold text-ink-900 truncate">{{ $enrollment->user->name }}</p>
                         <p class="text-[11px] text-ink-500 mt-0.5 truncate">

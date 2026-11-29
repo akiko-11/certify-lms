@@ -25,7 +25,7 @@ function appendMessage(data) {
     senderName.textContent = data.sender_name ?? '送信者';
     senderRole.textContent = data.sender_role ? `· ${roleLabel(data.sender_role)}` : '';
     createdAt.textContent = `· ${formatDateTime(data.created_at)}`;
-    avatarSlot.textContent = initial(data.sender_name);
+    renderAvatar(avatarSlot, data.sender_avatar_url, data.sender_name);
 
     const isSelf = String(data.sender_user_id) === String(window.authUserId);
     if (isSelf) {
@@ -39,6 +39,31 @@ function appendMessage(data) {
 
     list.appendChild(node);
     list.scrollTop = list.scrollHeight;
+}
+
+function renderAvatar(slot, source, name) {
+    slot.textContent = initial(name);
+
+    if (typeof source !== 'string' || source.trim() === '') {
+        return;
+    }
+
+    let url;
+    try {
+        url = new URL(source, document.baseURI);
+    } catch {
+        return;
+    }
+
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+        return;
+    }
+
+    const image = document.createElement('img');
+    image.src = url.href;
+    image.alt = name ? `${name} のアバター` : 'アバター';
+    image.className = 'w-full h-full rounded-full object-cover';
+    slot.replaceChildren(image);
 }
 
 function initial(name) {

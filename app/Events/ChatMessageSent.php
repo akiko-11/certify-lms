@@ -40,7 +40,7 @@ final class ChatMessageSent implements ShouldBroadcast
     }
 
     /**
-     * @return array{id: string, chat_room_id: string, body: string, sender_user_id: string, sender_name: string, sender_role: string, created_at: string}
+     * @return array{id: string, chat_room_id: string, body: string, sender_user_id: string, sender_name: string, sender_avatar_url: ?string, sender_role: string, created_at: string}
      */
     public function broadcastWith(): array
     {
@@ -52,6 +52,7 @@ final class ChatMessageSent implements ShouldBroadcast
             'body' => $this->message->body,
             'sender_user_id' => $this->message->sender_user_id,
             'sender_name' => $this->message->sender->name,
+            'sender_avatar_url' => $this->message->sender->avatar_url,
             'sender_role' => $this->message->sender->role->value,
             'created_at' => $this->message->created_at->toIso8601String(),
         ];

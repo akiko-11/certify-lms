@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Enums\UserStatus;
+use App\Http\Middleware\TrimStrings;
 use App\Models\Certification;
 use App\Models\CertificationCategory;
 use App\Models\Chapter;
@@ -65,6 +67,7 @@ use App\Policies\SectionViewPolicy;
 use App\Policies\UserPolicy;
 use App\Policies\WeakDrillPolicy;
 use Illuminate\Foundation\Support\Providers\AuthServiceProvider as ServiceProvider;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 
 class AuthServiceProvider extends ServiceProvider
@@ -109,6 +112,15 @@ class AuthServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
+        // Preserve the submitted email for exact comparison. The profile request trims its editable fields.
+        TrimStrings::skipWhen(static fn (Request $request): bool => $request->isMethod('PATCH') && $request->is('settings/profile'));
+
+        Gate::define('settings.profile.access', static fn (User $user): bool => in_array(
+            $user->status,
+            [UserStatus::InProgress, UserStatus::Graduated],
+            true,
+        ));
+
         // 面談回数履歴の閲覧は Model に直接紐づかない受講生 Ability として Gate 登録する
         Gate::define('view-meeting-quota-history', [MeetingQuotaPolicy::class, 'viewHistory']);
 

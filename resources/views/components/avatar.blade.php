@@ -20,13 +20,14 @@
 
     $sizeClass = $sizes[$size] ?? $sizes['md'];
 
-    $initial = $name ? mb_substr($name, 0, 1) : '?';
+    $hasName = $name !== null && $name !== '';
+    $initial = $hasName ? mb_substr($name, 0, 1) : '?';
 
     // 名前ハッシュから決定的にカラーを決める (背景は palette 内 6 色から選択)
     $palette = ['bg-primary-100 text-primary-800', 'bg-secondary-100 text-secondary-800', 'bg-success-100 text-success-800', 'bg-warning-100 text-warning-800', 'bg-info-100 text-info-800', 'bg-danger-100 text-danger-800'];
     $bgClass = $palette[abs(crc32($name ?? '')) % count($palette)];
 
-    $altText = $alt ?? ($name ? "{$name} のアバター" : 'アバター');
+    $altText = $alt ?? ($hasName ? "{$name} のアバター" : 'アバター');
 @endphp
 
 @if ($src)
