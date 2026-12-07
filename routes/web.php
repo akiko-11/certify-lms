@@ -15,6 +15,7 @@ use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\EnrollmentController;
 use App\Http\Controllers\EnrollmentGoalController;
 use App\Http\Controllers\EnrollmentManagementController;
+use App\Http\Controllers\EnrollmentNoteController;
 use App\Http\Controllers\InvitationController;
 use App\Http\Controllers\LearningHourTargetController;
 use App\Http\Controllers\MeetingController;
@@ -81,6 +82,13 @@ Route::middleware('auth')->group(function () {
     Route::get('enrollments/{enrollment}', [EnrollmentController::class, 'show'])
         ->withTrashed()
         ->name('enrollments.show');
+
+    Route::post('enrollments/{enrollment}/notes', [EnrollmentNoteController::class, 'store'])->name('enrollments.notes.store');
+    Route::prefix('enrollment-notes/{note}')->name('enrollment-notes.')->group(function () {
+        Route::get('edit', [EnrollmentNoteController::class, 'edit'])->name('edit');
+        Route::patch('/', [EnrollmentNoteController::class, 'update'])->name('update');
+        Route::delete('/', [EnrollmentNoteController::class, 'destroy'])->name('destroy');
+    });
 });
 
 Route::middleware(['auth', 'can:settings.profile.access'])

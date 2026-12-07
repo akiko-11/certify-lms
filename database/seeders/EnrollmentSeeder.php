@@ -69,13 +69,17 @@ final class EnrollmentSeeder extends Seeder
 
         $admin = User::query()->where('role', UserRole::Admin->value)->orderBy('created_at')->first();
 
-        if ($fixedStudent !== null) {
-            $this->enrollFixedStudent($fixedStudent, $publishedCertifications, $admin);
-        }
+        $fixedEnrollmentIds = $fixedStudent !== null
+            ? $this->enrollFixedStudent($fixedStudent, $publishedCertifications, $admin)
+            : [];
 
         $demoEnrollmentIds = $this->enrollDemoStudents($demoStudents, $publishedCertifications, $admin);
         $this->enrollNoQuotaStudent($publishedCertifications);
         $this->callWith(EnrollmentGoalSeeder::class, ['demoEnrollmentIds' => $demoEnrollmentIds]);
+        $this->callWith(EnrollmentNoteSeeder::class, [
+            'fixedEnrollmentIds' => $fixedEnrollmentIds,
+            'demoEnrollmentIds' => $demoEnrollmentIds,
+        ]);
     }
 
     /**
@@ -127,9 +131,10 @@ final class EnrollmentSeeder extends Seeder
      *
      * @param Collection<int, Certification> $publishedCerts
      */
-    private function enrollFixedStudent(User $student, $publishedCerts, ?User $admin): void
+    private function enrollFixedStudent(User $student, $publishedCerts, ?User $admin): array
     {
         $targets = $publishedCerts->take(4);
+        $enrollmentIds = [];
 
         foreach ($targets as $index => $certification) {
             $enrollment = Enrollment::firstOrCreate(
@@ -154,7 +159,10 @@ final class EnrollmentSeeder extends Seeder
                     'changed_reason' => '新規登録',
                 ],
             );
+            $enrollmentIds[] = $enrollment->id;
         }
+
+        return $enrollmentIds;
     }
 
     /**

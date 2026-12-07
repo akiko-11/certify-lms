@@ -149,6 +149,24 @@ class Enrollment extends Model
         return $this->hasMany(EnrollmentGoal::class);
     }
 
+    /** @return HasMany<EnrollmentNote, $this> */
+    public function notes(): HasMany
+    {
+        return $this->hasMany(EnrollmentNote::class);
+    }
+
+    /** メモ操作のトランザクション内で、担当状態をロック付きの最新読み取りで確認する。 */
+    public function hasLockedCoachAssignment(User $coach): bool
+    {
+        $assignment = CertificationCoachAssignment::query()
+            ->where('certification_id', $this->certification_id)
+            ->where('user_id', $coach->id)
+            ->lockForUpdate()
+            ->first();
+
+        return $assignment !== null && $assignment->unassigned_at === null;
+    }
+
     public function scopeLearning(Builder $query): Builder
     {
         return $query->where('status', EnrollmentStatus::Learning->value);

@@ -10,10 +10,12 @@ use App\Enums\UserRole;
 use App\Http\Requests\Enrollment\StoreRequest;
 use App\Http\Requests\Enrollment\UpdateExamDateRequest;
 use App\Http\Requests\EnrollmentGoal\SaveRequest as GoalSaveRequest;
+use App\Http\Requests\EnrollmentNote\SaveRequest as NoteSaveRequest;
 use App\Models\Certification;
 use App\Models\Chapter;
 use App\Models\Enrollment;
 use App\Models\EnrollmentGoal;
+use App\Models\EnrollmentNote;
 use App\Models\Part;
 use App\Services\Learning\ProgressSummary;
 use App\UseCases\Enrollment\DestroyAction;
@@ -106,7 +108,8 @@ class EnrollmentController extends Controller
 
         $user = auth()->user();
         $canViewGoals = $user->can('view', [EnrollmentGoal::class, $enrollment]);
-        $action($enrollment, $canViewGoals);
+        $canViewNotes = $user->can('viewAny', [EnrollmentNote::class, $enrollment]);
+        $action($enrollment, $canViewGoals, $canViewNotes);
 
         $goalFormState = $user->can('create', [EnrollmentGoal::class, $enrollment])
             ? GoalSaveRequest::restoreFormState($enrollment)
@@ -131,6 +134,7 @@ class EnrollmentController extends Controller
             'progress' => $progress,
             'canViewGoals' => $canViewGoals,
             'goalFormState' => $goalFormState,
+            'noteFormState' => $canViewNotes ? NoteSaveRequest::restoreFormState($enrollment) : [],
         ]);
     }
 

@@ -24,8 +24,8 @@
                 name="body"
                 label="メモ本文"
                 :rows="6"
-                :value="old('body', $note->body)"
-                :error="$errors->first('body')"
+                :value="data_get($noteFormState, 'input.body', $note->body)"
+                :error="data_get($noteFormState, 'errors.body.0', '')"
                 :maxlength="2000"
                 :required="true"
             />
