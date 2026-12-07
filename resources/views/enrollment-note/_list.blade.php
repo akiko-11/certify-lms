@@ -6,7 +6,7 @@
 @php
     use App\Models\EnrollmentNote;
 
-    $notes = $enrollment->notes()->with('author')->orderByDesc('created_at')->get();
+    $notes = $enrollment->notes;
 @endphp
 
 <x-card padding="md" shadow="sm">
@@ -19,8 +19,8 @@
                 name="body"
                 label="新規メモ"
                 :rows="3"
-                :value="old('body')"
-                :error="$errors->first('body')"
+                :value="data_get($noteFormState, 'input.body')"
+                :error="data_get($noteFormState, 'errors.body.0', '')"
                 :maxlength="2000"
             />
             <x-button type="submit" variant="primary" size="sm">
