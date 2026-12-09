@@ -7,6 +7,7 @@
     'tabs' => [],
     'active' => null,
     'param' => 'tab',
+    'resetPage' => false,
 ])
 
 @php
@@ -18,7 +19,11 @@
         @foreach ($tabs as $key => $label)
             @php
                 $isActive = (string) $active === (string) $key;
-                $url = request()->fullUrlWithQuery([$param => $key]);
+                $query = [$param => $key];
+                if ($resetPage && ! $isActive) {
+                    $query['page'] = null;
+                }
+                $url = request()->fullUrlWithQuery($query);
             @endphp
             <a
                 href="{{ $url }}"

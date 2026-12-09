@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Enums\NotificationType;
 use App\Enums\UserRole;
 use App\Exceptions\Chat\CertificationCoachNotAssignedForChatException;
 use App\Http\Requests\Chat\IndexAsCoachRequest;
@@ -11,6 +12,7 @@ use App\Http\Requests\Chat\IndexRequest;
 use App\Http\Requests\Chat\StoreMessageRequest;
 use App\Models\ChatRoom;
 use App\Services\ChatUnreadCountService;
+use App\Services\NotificationReadService;
 use App\UseCases\Chat\ShowAction;
 use App\UseCases\Chat\StoreMessageAction;
 use Illuminate\Contracts\Support\Renderable;
@@ -81,11 +83,13 @@ class ChatRoomController extends Controller
         ShowAction $action,
         Request $request,
         ChatUnreadCountService $unreadCount,
+        NotificationReadService $notificationRead,
     ): View {
         $this->authorize('view', $room);
 
         $viewer = auth()->user();
         $room = $action($room, $viewer);
+        $notificationRead->markDisplayed($viewer, NotificationType::ChatMessage, $room->messages->modelKeys());
 
         $navRoomsQuery = ChatRoom::query()
             ->with(['enrollment.certification.coaches', 'enrollment.user', 'latestMessage.sender']);

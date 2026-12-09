@@ -37,6 +37,7 @@ class DatabaseSeeder extends Seeder
             ChatSeeder::class,
             ChatSeeder::class,
             QaThreadSeeder::class,
+            NotificationSeeder::class,
             CertificateSeeder::class,
         ]);
     }
