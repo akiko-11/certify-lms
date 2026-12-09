@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace App\UseCases\Chat;
 
+use App\Enums\NotificationType;
 use App\Events\ChatMessageSent;
 use App\Models\ChatMember;
 use App\Models\ChatMessage;
 use App\Models\ChatRoom;
 use App\Models\User;
+use App\Services\NotificationDeliveryService;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -38,8 +40,12 @@ final class StoreMessageAction
                 ->where('user_id', $sender->id)
                 ->update(['last_read_at' => now()]);
 
-            DB::afterCommit(function () use ($message): void {
-                broadcast(new ChatMessageSent($message->load('sender')))->toOthers();
+            DB::afterCommit(function () use ($message, $sender): void {
+                try {
+                    broadcast(new ChatMessageSent($message->load('sender')))->toOthers();
+                } finally {
+                    app(NotificationDeliveryService::class)->deliver(NotificationType::ChatMessage, $message->id, $sender->id);
+                }
             });
 
             return $message;

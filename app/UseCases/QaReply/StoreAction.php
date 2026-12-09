@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\UseCases\QaReply;
 
+use App\Enums\NotificationType;
 use App\Models\QaReply;
 use App\Models\QaThread;
 use App\Models\User;
+use App\Services\NotificationDeliveryService;
 
 final class StoreAction
 {
@@ -25,6 +27,7 @@ final class StoreAction
         $reply->body = $validated['body'];
 
         $reply->save();
+        app(NotificationDeliveryService::class)->afterCommit(NotificationType::QaReply, $reply->id, $user->id);
 
         return $reply;
     }

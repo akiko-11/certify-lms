@@ -6,6 +6,7 @@ namespace App\Http\Controllers;
 
 use App\Enums\EnrollmentStatus;
 use App\Enums\MeetingStatus;
+use App\Enums\NotificationType;
 use App\Exceptions\MeetingQuota\InsufficientMeetingQuotaException;
 use App\Exceptions\Mentoring\MeetingAlreadyStartedException;
 use App\Exceptions\Mentoring\MeetingNoAvailableCoachException;
@@ -23,6 +24,8 @@ use App\Models\User;
 use App\Services\CoachMeetingLoadService;
 use App\Services\MeetingAvailabilityService;
 use App\Services\MeetingQuotaService;
+use App\Services\NotificationDeliveryService;
+use App\Services\NotificationReadService;
 use App\UseCases\MeetingQuota\ConsumeQuotaAction;
 use App\UseCases\MeetingQuota\RefundQuotaAction;
 use Carbon\Carbon;
@@ -102,9 +105,10 @@ class MeetingController extends Controller
     /**
      * 面談詳細(当事者共通)。Policy で coach/student の閲覧範囲を絞る。
      */
-    public function show(Meeting $meeting): View
+    public function show(Meeting $meeting, NotificationReadService $notificationRead): View
     {
         $this->authorize('view', $meeting);
+        $meeting = $notificationRead->viewMeeting(auth()->user(), $meeting);
 
         $meeting->loadMissing([
             'enrollment.certification',
@@ -212,6 +216,7 @@ class MeetingController extends Controller
 
             $transaction = ($consumeAction)($student, $meeting->id);
             $meeting->update(['meeting_quota_transaction_id' => $transaction->id]);
+            app(NotificationDeliveryService::class)->afterCommit(NotificationType::MeetingReserved, $meeting->id, $student->id);
 
             return $meeting->fresh();
         });
@@ -251,6 +256,7 @@ class MeetingController extends Controller
 
             // 消費済みの面談回数を受講生に返却
             $refundAction($locked->student, $locked->id);
+            app(NotificationDeliveryService::class)->afterCommit(NotificationType::MeetingCanceled, $locked->id, $actor->id);
         });
 
         return redirect()
