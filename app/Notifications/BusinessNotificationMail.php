@@ -25,7 +25,8 @@ final class BusinessNotificationMail extends Notification
 
     public function toMail(object $notifiable): MailMessage
     {
-        $message = (new MailMessage)->subject('【Certify LMS】'.$this->title)->greeting($this->title)->line($this->summary);
+        $subject = preg_replace('/[\p{Cc}\p{Zl}\p{Zp}]+/u', ' ', $this->title) ?? $this->title;
+        $message = (new MailMessage)->subject('【Certify LMS】'.$subject)->greeting($this->title)->line($this->summary);
         if ($this->scheduledAt !== null) {
             $message->line('面談日時：'.$this->scheduledAt);
         }
@@ -36,6 +37,7 @@ final class BusinessNotificationMail extends Notification
 
         return $message->view([
             'html' => fn (array $data) => $renderer->render($template, array_replace($data, [
+                'greeting' => $this->literalMarkdown($data['greeting']),
                 'introLines' => array_map($this->literalMarkdown(...), $data['introLines']),
             ])),
             'text' => fn (array $data) => $renderer->renderText($template, $data),

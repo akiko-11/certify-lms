@@ -82,6 +82,8 @@ final class NotificationVisibility
                         ->where('certification_coach_assignments.user_id', $user->id)
                         ->whereNull('certification_coach_assignments.unassigned_at')
                 )),
+            NotificationType::AdminAnnouncement => DB::table('announcements as source')
+                ->when($user->role !== UserRole::Student, fn (Query $announcements) => $announcements->whereRaw('1 = 0')),
         };
 
         if ($user->role === UserRole::Student && $user->status !== UserStatus::InProgress

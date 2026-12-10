@@ -8,6 +8,7 @@ use App\Http\Requests\Notification\IndexRequest;
 use App\UseCases\Notification\IndexAction;
 use App\UseCases\Notification\MarkAllAsReadAction;
 use App\UseCases\Notification\MarkAsReadAction;
+use App\UseCases\Notification\ShowAction;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Notifications\DatabaseNotification;
@@ -39,5 +40,15 @@ final class NotificationController extends Controller
         $action($request->user());
 
         return redirect()->route('notifications.index')->with('success', 'すべての通知を既読にしました。');
+    }
+
+    public function show(Request $request, DatabaseNotification $notification, ShowAction $action): View
+    {
+        $user = $request->user();
+        abort_unless($notification->notifiable_type === $user->getMorphClass() && $notification->notifiable_id === $user->id, 403);
+
+        return view('notifications.show', [
+            'notification' => $action($user, $notification, $request->isMethod('GET')),
+        ]);
     }
 }

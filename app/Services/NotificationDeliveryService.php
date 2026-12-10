@@ -15,6 +15,7 @@ use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Throwable;
 
 final class NotificationDeliveryService
@@ -33,6 +34,7 @@ final class NotificationDeliveryService
                 NotificationType::ChatMessage => ChatMessage::query()->find($sourceId),
                 NotificationType::MeetingReserved, NotificationType::MeetingCanceled => Meeting::query()->find($sourceId),
                 NotificationType::QaReply => QaReply::query()->with('thread')->find($sourceId),
+                NotificationType::AdminAnnouncement => throw new InvalidArgumentException('Announcements must use their own dispatch action.'),
             };
 
             if ($source === null) {
@@ -50,6 +52,7 @@ final class NotificationDeliveryService
                 NotificationType::MeetingReserved => $recipients->whereKey($source->coach_id),
                 NotificationType::MeetingCanceled => $recipients->whereKey([$source->student_id, $source->coach_id]),
                 NotificationType::QaReply => $recipients->whereKey($source->thread->user_id),
+                NotificationType::AdminAnnouncement => throw new InvalidArgumentException('Announcements must use their own dispatch action.'),
             };
 
             $recipients->select('id')->eachById(fn (User $recipient) => $this->deliverTo($event, $recipient->id));

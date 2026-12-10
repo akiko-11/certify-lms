@@ -52,15 +52,15 @@
                             </x-table.cell>
                             <x-table.cell>
                                 <x-badge variant="info" size="sm">{{ $announcement->target_type->label() }}</x-badge>
-                                @if ($announcement->targetCertification)
-                                    <span class="ml-1 text-xs text-ink-600">{{ $announcement->targetCertification->name }}</span>
-                                @elseif ($announcement->targetUser)
-                                    <span class="ml-1 text-xs text-ink-600">{{ $announcement->targetUser->name }}</span>
+                                @if ($announcement->target_certification_name !== null)
+                                    <span class="ml-1 text-xs text-ink-600">{{ $announcement->target_certification_name }}</span>
+                                @elseif ($announcement->target_user_name !== null)
+                                    <span class="ml-1 text-xs text-ink-600">{{ $announcement->target_user_name }}</span>
                                 @endif
                             </x-table.cell>
                             <x-table.cell class="text-right tnum">{{ $announcement->dispatched_count }}</x-table.cell>
                             <x-table.cell>{{ $announcement->dispatched_at?->format('Y/m/d H:i') ?? '—' }}</x-table.cell>
-                            <x-table.cell>{{ $announcement->createdBy?->name ?? '—' }}</x-table.cell>
+                            <x-table.cell>{{ $announcement->created_by_name ?? '—' }}</x-table.cell>
                         </x-table.row>
                     @endforeach
                 </x-table>
