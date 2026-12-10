@@ -25,10 +25,10 @@
                     <p class="text-xs uppercase tracking-wider text-ink-500">配信対象</p>
                     <div class="mt-1 flex items-center gap-2">
                         <x-badge variant="info" size="sm">{{ $announcement->target_type->label() }}</x-badge>
-                        @if ($announcement->targetCertification)
-                            <span class="text-sm text-ink-700">{{ $announcement->targetCertification->name }}</span>
-                        @elseif ($announcement->targetUser)
-                            <span class="text-sm text-ink-700">{{ $announcement->targetUser->name }}</span>
+                        @if ($announcement->target_certification_name !== null)
+                            <span class="text-sm text-ink-700">{{ $announcement->target_certification_name }}</span>
+                        @elseif ($announcement->target_user_name !== null)
+                            <span class="text-sm text-ink-700">{{ $announcement->target_user_name }}</span>
                         @endif
                     </div>
                 </div>
@@ -42,7 +42,7 @@
                 </div>
                 <div>
                     <p class="text-xs uppercase tracking-wider text-ink-500">配信者</p>
-                    <p class="mt-1 text-sm text-ink-900">{{ $announcement->createdBy?->name ?? '—' }}</p>
+                    <p class="mt-1 text-sm text-ink-900">{{ $announcement->created_by_name ?? '—' }}</p>
                 </div>
             </div>
 

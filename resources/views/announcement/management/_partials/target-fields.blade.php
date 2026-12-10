@@ -39,6 +39,7 @@
             </label>
         @endforeach
     </div>
+    <x-form.error name="target_type" />
 
     {{-- 配信対象タイプに応じて使う入力欄（常時表示。選んだタイプに対応する欄のみ入力する）。
          表示切替の JS は持たない。 --}}

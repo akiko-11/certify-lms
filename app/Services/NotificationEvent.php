@@ -9,7 +9,6 @@ use App\Models\ChatMessage;
 use App\Models\Meeting;
 use App\Models\QaReply;
 use App\Notifications\BusinessNotificationMail;
-use InvalidArgumentException;
 
 final class NotificationEvent
 {
@@ -50,18 +49,10 @@ final class NotificationEvent
             default => $this->source->id,
         };
 
-        $baseUrl = config('app.url');
-        $parts = is_string($baseUrl) && filter_var($baseUrl, FILTER_VALIDATE_URL) ? parse_url($baseUrl) : false;
-        if (! $parts || ! in_array(strtolower($parts['scheme'] ?? ''), ['http', 'https'], true)
-            || empty($parts['host'])
-            || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
-            throw new InvalidArgumentException('The configured application URL is invalid for notification mail.');
-        }
-
         return new BusinessNotificationMail(
             $this->type->title(),
             $this->type->message($this->actorName),
-            rtrim($baseUrl, '/').route($this->type->routeName(), $targetId, absolute: false),
+            NotificationMailUrl::to($this->type->routeName(), $targetId),
             $this->scheduledAt(),
         );
     }
