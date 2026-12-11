@@ -32,6 +32,7 @@ use Carbon\Carbon;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Response;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
@@ -105,22 +106,29 @@ class MeetingController extends Controller
     /**
      * 面談詳細(当事者共通)。Policy で coach/student の閲覧範囲を絞る。
      */
-    public function show(Meeting $meeting, NotificationReadService $notificationRead): View
+    public function show(Meeting $meeting, NotificationReadService $notificationRead): Response
     {
         $this->authorize('view', $meeting);
-        $meeting = $notificationRead->viewMeeting(auth()->user(), $meeting);
+        $user = auth()->user();
+        [$meeting, $notificationIds] = $notificationRead->meetingSnapshot($user, $meeting);
 
         $meeting->loadMissing([
             'enrollment.certification',
-            'coach',
-            'student',
+            'coach' => fn ($relation) => $relation->withTrashed(),
+            'student' => fn ($relation) => $relation->withTrashed(),
             'canceledBy',
             'meetingMemo',
         ]);
 
-        return view('meeting.show', [
-            'meeting' => $meeting,
-        ]);
+        // Constructing the response renders Blade, including the layout and its composers.
+        $render = fn () => response()->view('meeting.show', ['meeting' => $meeting]);
+        $response = $render();
+
+        return $notificationRead->readMeetingAfterRender($user, $notificationIds, function () use ($render): Response {
+            request()->attributes->remove('visibleUnreadNotificationCount');
+
+            return $render();
+        }) ?? $response;
     }
 
     /**
