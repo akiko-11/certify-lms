@@ -9,22 +9,28 @@ use App\Models\ChatMessage;
 use App\Models\Meeting;
 use App\Models\QaReply;
 use App\Notifications\BusinessNotificationMail;
+use InvalidArgumentException;
 
 final class NotificationEvent
 {
     public function __construct(
         public readonly NotificationType $type,
         public readonly ChatMessage|Meeting|QaReply $source,
-        private readonly string $actorName,
-    ) {}
+        private readonly string $actorName = '',
+        private readonly ?string $certificationName = null,
+    ) {
+        if ($type->isMeetingReminder() && (! $source instanceof Meeting || $certificationName === null)) {
+            throw new InvalidArgumentException('Reminder content requires a meeting and certification.');
+        }
+    }
 
     public function attributes(): array
     {
         $scheduledAt = $this->scheduledAt();
         $data = [
-            'notification_type' => $this->type->value,
-            'title' => $this->type->title(),
-            'message' => $this->type->message($this->actorName),
+            'notification_type' => $this->type->isMeetingReminder() ? 'meeting_reminder' : $this->type->value,
+            'title' => $this->title(),
+            'message' => $this->message(),
         ];
         if ($scheduledAt !== null) {
             $data['scheduled_at'] = $scheduledAt;
@@ -50,15 +56,35 @@ final class NotificationEvent
         };
 
         return new BusinessNotificationMail(
-            $this->type->title(),
-            $this->type->message($this->actorName),
+            $this->title(),
+            $this->message(),
             NotificationMailUrl::to($this->type->routeName(), $targetId),
             $this->scheduledAt(),
         );
     }
 
+    private function title(): string
+    {
+        $title = $this->type->title();
+        if ($this->type->isMeetingReminder()) {
+            $title .= ': '.$this->source->scheduled_at->copy()->setTimezone('Asia/Tokyo')
+                ->locale('ja')->translatedFormat('n月j日(D) H:i');
+        }
+
+        return $title;
+    }
+
+    private function message(): string
+    {
+        return $this->type->isMeetingReminder()
+            ? $this->certificationName.' / '.$this->source->topic
+            : $this->type->message($this->actorName);
+    }
+
     private function scheduledAt(): ?string
     {
-        return $this->source instanceof Meeting ? $this->source->scheduled_at->format('Y-m-d H:i') : null;
+        return $this->source instanceof Meeting && ! $this->type->isMeetingReminder()
+            ? $this->source->scheduled_at->format('Y-m-d H:i')
+            : null;
     }
 }

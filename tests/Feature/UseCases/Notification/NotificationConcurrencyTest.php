@@ -10,18 +10,23 @@ use App\Models\QaThread;
 use App\Models\User;
 use App\Notifications\BusinessNotificationMail;
 use App\Services\NotificationDeliveryService;
+use App\UseCases\Meeting\SendMeetingRemindersAction;
 use App\UseCases\Notification\MarkAllAsReadAction;
 use App\UseCases\QaReply\StoreAction;
+use App\UseCases\User\WithdrawAction;
 use Illuminate\Database\Connection;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\Support\CreatesBusinessNotifications;
 use Tests\TestCase;
+use Throwable;
 
 final class NotificationConcurrencyTest extends TestCase
 {
@@ -202,10 +207,219 @@ final class NotificationConcurrencyTest extends TestCase
         });
     }
 
+    public function test_reminder_runs_contend_during_an_uncommitted_claim_and_never_send_twice(): void
+    {
+        $meeting = Meeting::factory()->create(['scheduled_at' => now()->addDay()->startOfDay()]);
+        Log::spy();
+
+        $this->withPeer(function (Connection $primary, Connection $peer) use ($meeting): void {
+            $observation = [];
+            $events = $primary->getEventDispatcher();
+            $primary->setEventDispatcher(clone $events);
+            try {
+                $primary->listen(function (QueryExecuted $query) use ($meeting, $primary, $peer, &$observation): void {
+                    if ($query->connection !== $primary || $observation !== [] || ! str_starts_with($query->sql, 'insert into `notification_mail_claims`')) {
+                        return;
+                    }
+                    $observation['primary_level'] = $primary->transactionLevel();
+                    try {
+                        $observation['db'] = $peer->selectOne('select database() as db')->db;
+                        $observation['claims_before'] = $peer->table('notification_mail_claims')->count();
+                        try {
+                            $peer->transaction(fn () => $peer->table('users')->where('id', $meeting->student_id)->lockForUpdate()->first());
+                        } catch (QueryException $failure) {
+                            $observation['driver_code'] = $failure->errorInfo[1] ?? null;
+                        }
+                        $this->onPeer(fn () => app(SendMeetingRemindersAction::class)(NotificationType::MeetingReminderEve));
+                        $observation['in_app_during'] = $peer->table('notifications')->where('notifiable_id', $meeting->student_id)->count();
+                        $observation['claims_during'] = $peer->table('notification_mail_claims')->where('notifiable_id', $meeting->student_id)->count();
+                        $observation['mail_during'] = Mail::getSymfonyTransport()->messages()->filter(
+                            fn ($sent) => $sent->getOriginalMessage()->getTo()[0]->getAddress() === $meeting->student->email
+                        )->count();
+                        $observation['completed'] = true;
+                    } catch (Throwable $failure) {
+                        $observation['unexpected'] = $failure;
+                    }
+                });
+
+                $this->artisan('notifications:send-meeting-reminders', ['--window' => 'eve'])->assertSuccessful();
+            } finally {
+                $primary->setEventDispatcher($events);
+            }
+            $this->assertArrayNotHasKey('unexpected', $observation);
+            $this->assertTrue($observation['completed'] ?? false);
+            $this->assertSame('testing', $observation['db']);
+            $this->assertSame(1, $observation['primary_level']);
+            $this->assertSame(1205, (int) ($observation['driver_code'] ?? 0));
+            $this->assertSame(0, $observation['claims_before']);
+            $this->assertSame(1, $observation['in_app_during']);
+            $this->assertSame(0, $observation['claims_during']);
+            $this->assertSame(0, $observation['mail_during']);
+            Log::shouldHaveReceived('warning')->withArgs(
+                fn (string $message, array $context) => $context['stage'] === 'mail_claim'
+                    && $context['source_id'] === $meeting->id
+                    && $context['recipient_id'] === $meeting->student_id
+                    && $context['exception'] === QueryException::class
+            )->once();
+            $this->assertDatabaseCount('notifications', 2);
+            $this->assertDatabaseCount('notification_mail_claims', 2);
+            $this->assertCount(2, Mail::getSymfonyTransport()->messages());
+
+            $this->onPeer(fn () => app(SendMeetingRemindersAction::class)(NotificationType::MeetingReminderEve));
+
+            $this->assertDatabaseCount('notifications', 2);
+            $this->assertDatabaseCount('notification_mail_claims', 2);
+            $this->assertCount(2, Mail::getSymfonyTransport()->messages());
+        });
+    }
+
+    public function test_read_all_completes_while_reminder_holds_the_meeting_before_locking_recipient(): void
+    {
+        $meeting = Meeting::factory()->create(['scheduled_at' => now()->addDay()->startOfDay()]);
+        $student = $meeting->student;
+        $previous = $this->notice($student, 'meeting_reserved', $meeting->id);
+
+        $this->withPeer(function (Connection $primary, Connection $peer) use ($meeting, $student, $previous): void {
+            $observation = [];
+            $primary->beforeExecuting(function (string $sql, array $bindings) use ($primary, $peer, $student, $previous, &$observation): void {
+                if ($observation !== [] || ! str_contains($sql, 'from `users`') || ! str_ends_with($sql, 'for update')
+                    || ! in_array($student->id, $bindings, true)) {
+                    return;
+                }
+
+                $observation['level'] = $primary->transactionLevel();
+                $observation['db'] = $peer->selectOne('select database() as db')->db;
+                try {
+                    $this->onPeer(fn () => app(MarkAllAsReadAction::class)($student));
+                    $observation['read_at'] = $peer->table('notifications')->where('id', $previous->id)->value('read_at');
+                } catch (Throwable $failure) {
+                    $observation['failure'] = $failure;
+                }
+                $observation['completed'] = true;
+            });
+
+            $this->artisan('notifications:send-meeting-reminders', ['--window' => 'eve'])->assertSuccessful();
+
+            $this->assertTrue($observation['completed'] ?? false);
+            $this->assertSame('testing', $observation['db']);
+            $this->assertSame(1, $observation['level']);
+            $driverCode = ($observation['failure'] ?? null) instanceof QueryException
+                ? $observation['failure']->errorInfo[1]
+                : null;
+            $this->assertArrayNotHasKey('failure', $observation, 'Read-all must complete while the reminder holds the meeting, driver code '.($driverCode ?? 'none'));
+            $this->assertNotNull($observation['read_at']);
+            $this->assertNotNull($previous->fresh()->read_at);
+            $this->assertNull($student->notifications()->where('type', 'meeting_reminder_eve')->sole()->read_at);
+            $this->assertSame(2, DB::table('notification_mail_claims')->where('source_id', $meeting->id)->count());
+        });
+    }
+
+    public function test_reminder_waits_for_recipient_while_read_all_holds_compatible_meeting_lock(): void
+    {
+        $meeting = Meeting::factory()->create(['scheduled_at' => now()->addDay()->startOfDay()]);
+        $student = $meeting->student;
+        $previous = $this->notice($student, 'meeting_reserved', $meeting->id);
+        Log::spy();
+
+        $this->withPeer(function (Connection $primary, Connection $peer) use ($meeting, $student, $previous): void {
+            $readAll = app(MarkAllAsReadAction::class);
+            $remind = app(SendMeetingRemindersAction::class);
+            $observation = [];
+            $lockedRecipientQueryReached = false;
+            $peer->beforeExecuting(static function (string $sql, array $bindings) use ($student, &$lockedRecipientQueryReached): void {
+                if (str_contains($sql, 'from `users`') && str_ends_with($sql, 'for update') && in_array($student->id, $bindings, true)) {
+                    $lockedRecipientQueryReached = true;
+                }
+            });
+
+            $events = $primary->getEventDispatcher();
+            $primary->setEventDispatcher(clone $events);
+            try {
+                $primary->listen(function (QueryExecuted $query) use ($primary, $peer, $remind, $meeting, &$observation): void {
+                    if ($query->connection !== $primary || $observation !== [] || ! str_starts_with($query->sql, 'update `notifications`')) {
+                        return;
+                    }
+
+                    $observation['level'] = $primary->transactionLevel();
+                    try {
+                        $this->onPeer(fn () => $remind(NotificationType::MeetingReminderEve));
+                        $observation['student_notices'] = $peer->table('notifications')->where('notifiable_id', $meeting->student_id)->count();
+                        $observation['coach_claims'] = $peer->table('notification_mail_claims')->where('notifiable_id', $meeting->coach_id)->count();
+                        $observation['completed'] = true;
+                    } catch (Throwable $failure) {
+                        $observation['exception'] = $failure;
+                    }
+                });
+                $readAll($student);
+            } finally {
+                $primary->setEventDispatcher($events);
+            }
+
+            $this->assertArrayNotHasKey('exception', $observation);
+            $this->assertTrue($observation['completed'] ?? false);
+            $this->assertSame(1, $observation['level']);
+            $this->assertTrue($lockedRecipientQueryReached, 'The peer must reach the recipient lock while read-all holds the meeting lock.');
+            $this->assertSame(1, $observation['student_notices']);
+            $this->assertSame(1, $observation['coach_claims']);
+            $this->assertNotNull($previous->fresh()->read_at);
+            $this->assertCount(1, Mail::getSymfonyTransport()->messages());
+
+            $this->onPeer(fn () => $remind(NotificationType::MeetingReminderEve));
+            $this->assertNull($student->notifications()->where('type', 'meeting_reminder_eve')->sole()->read_at);
+            $this->assertDatabaseCount('notifications', 3);
+            $this->assertDatabaseCount('notification_mail_claims', 2);
+            $this->assertCount(2, Mail::getSymfonyTransport()->messages());
+        });
+    }
+
+    #[DataProvider('concurrentMeetingChanges')]
+    public function test_reminder_respects_an_uncommitted_then_committed_meeting_change(string $change): void
+    {
+        $meeting = Meeting::factory()->create(['scheduled_at' => now()->addDay()->startOfDay()]);
+        $student = $meeting->student;
+        Notification::fake();
+
+        $this->withPeer(function (Connection $primary, Connection $peer) use ($change, $meeting, $student): void {
+            $remind = app(SendMeetingRemindersAction::class);
+            $primary->beginTransaction();
+            try {
+                if ($change === 'cancel') {
+                    $this->actingAs($student)->post(route('meetings.cancel', $meeting))->assertRedirect(route('meetings.show', $meeting));
+                } else {
+                    app(WithdrawAction::class)($student, User::factory()->admin()->create());
+                }
+
+                $this->assertSame(1, $primary->transactionLevel());
+                $this->assertSame('testing', $peer->selectOne('select database() as db')->db);
+                $this->onPeer(fn () => $remind(NotificationType::MeetingReminderEve));
+                $this->assertDatabaseMissing('notification_mail_claims', ['source_id' => $meeting->id, 'notifiable_id' => $student->id]);
+                $this->assertCount($change === 'cancel' ? 0 : 1, Mail::getSymfonyTransport()->messages());
+                $primary->commit();
+            } finally {
+                if ($primary->transactionLevel() > 0) {
+                    $primary->rollBack(0);
+                }
+            }
+
+            $this->onPeer(fn () => $remind(NotificationType::MeetingReminderEve));
+            $reminders = $peer->table('notifications')->where('source_id', $meeting->id)->where('type', 'meeting_reminder_eve');
+            $this->assertSame(0, (clone $reminders)->where('notifiable_id', $student->id)->count());
+            $this->assertSame($change === 'cancel' ? 0 : 1, $reminders->count());
+            $this->assertCount($change === 'cancel' ? 0 : 1, Mail::getSymfonyTransport()->messages());
+        });
+    }
+
+    public static function concurrentMeetingChanges(): array
+    {
+        return [['cancel'], ['withdraw']];
+    }
+
     private function withPeer(callable $test): void
     {
         $primary = DB::connection();
-        config(['database.connections.notification_peer' => $primary->getConfig()]);
+        $key = 'database.connections.notification_peer';
+        $previous = config($key);
+        config([$key => $primary->getConfig()]);
         $peer = DB::connection('notification_peer');
         $peer->statement('set session innodb_lock_wait_timeout = 1');
 
@@ -215,6 +429,7 @@ final class NotificationConcurrencyTest extends TestCase
             $primary->rollBack(0);
             $peer->rollBack(0);
             DB::purge('notification_peer');
+            config([$key => $previous]);
         }
     }
 

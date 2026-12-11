@@ -8,7 +8,10 @@ use App\Enums\MeetingStatus;
 use App\Enums\NotificationType;
 use App\Models\Meeting;
 use App\Models\User;
+use Closure;
+use Illuminate\Http\Response;
 use Illuminate\Notifications\DatabaseNotification;
+use Illuminate\Support\Facades\DB;
 use Throwable;
 
 final class NotificationReadService
@@ -36,14 +39,15 @@ final class NotificationReadService
         }
     }
 
-    public function viewMeeting(User $user, Meeting $meeting): Meeting
+    /** @return array{Meeting, list<string>} */
+    public function meetingSnapshot(User $user, Meeting $meeting): array
     {
         if (! $this->visibility->canUseInbox($user)) {
-            return $meeting;
+            return [$meeting, []];
         }
 
         try {
-            // Select the displayed state and both candidate IDs in a single consistent read.
+            // Select the displayed state and candidate IDs in a single consistent read.
             $candidates = DatabaseNotification::query()->select('id')
                 ->where('notifiable_type', $user->getMorphClass())
                 ->where('notifiable_id', $user->id)
@@ -53,28 +57,63 @@ final class NotificationReadService
             $snapshot = Meeting::query()->select('meetings.*')->addSelect([
                 'reservation_notification_id' => (clone $candidates)
                     ->where('notifications.type', NotificationType::MeetingReserved->value),
-                'cancellation_notification_id' => $candidates
+                'cancellation_notification_id' => (clone $candidates)
                     ->where('notifications.type', NotificationType::MeetingCanceled->value)
                     ->where('meetings.status', MeetingStatus::Canceled->value),
+                'eve_reminder_notification_id' => (clone $candidates)
+                    ->where('notifications.type', NotificationType::MeetingReminderEve->value),
+                'hour_reminder_notification_id' => $candidates
+                    ->where('notifications.type', NotificationType::MeetingReminderOneHourBefore->value),
             ])->find($meeting->id);
 
             if ($snapshot !== null) {
-                $meeting = $snapshot;
-                $ids = array_values(array_filter([
+                return [$snapshot, array_values(array_filter([
                     $snapshot->reservation_notification_id,
                     $snapshot->cancellation_notification_id,
-                ]));
-
-                if ($ids !== []) {
-                    $this->visibility->visibleTo($user)->whereKey($ids)
-                        ->whereNull('read_at')->update(['read_at' => now()]);
-                }
+                    $snapshot->eve_reminder_notification_id,
+                    $snapshot->hour_reminder_notification_id,
+                ]))];
             }
         } catch (Throwable $failure) {
             $this->logFailure($user, 'meeting', $failure);
         }
 
-        return $meeting;
+        return [$meeting, []];
+    }
+
+    /**
+     * @param list<string> $ids
+     * @param Closure(): Response $renderWithCurrentBadge
+     */
+    public function readMeetingAfterRender(User $user, array $ids, Closure $renderWithCurrentBadge): ?Response
+    {
+        if ($ids === []) {
+            return null;
+        }
+
+        $rendering = false;
+        try {
+            return DB::transaction(function () use ($user, $ids, $renderWithCurrentBadge, &$rendering): ?Response {
+                $updated = $this->visibility->visibleTo($user)->whereKey($ids)
+                    ->whereNull('read_at')->update(['read_at' => now()]);
+                if ($updated === 0) {
+                    return null;
+                }
+
+                // Roll back the read markers if rendering the updated badge fails.
+                $rendering = true;
+
+                return $renderWithCurrentBadge();
+            });
+        } catch (Throwable $failure) {
+            if ($rendering) {
+                throw $failure;
+            }
+
+            $this->logFailure($user, 'meeting', $failure);
+
+            return null;
+        }
     }
 
     private function logFailure(User $user, string $source, Throwable $failure): void

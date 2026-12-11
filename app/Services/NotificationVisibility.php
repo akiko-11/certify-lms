@@ -70,7 +70,8 @@ final class NotificationVisibility
                 ->whereExists(fn (Query $members) => $members->from('chat_members')
                     ->whereColumn('chat_members.chat_room_id', 'source.chat_room_id')
                     ->where('chat_members.user_id', $user->id)),
-            NotificationType::MeetingReserved, NotificationType::MeetingCanceled => DB::table('meetings as source')
+            NotificationType::MeetingReserved, NotificationType::MeetingCanceled,
+            NotificationType::MeetingReminderEve, NotificationType::MeetingReminderOneHourBefore => DB::table('meetings as source')
                 ->where($user->role === UserRole::Coach ? 'source.coach_id' : 'source.student_id', $user->id),
             NotificationType::QaReply => DB::table('qa_replies as source')
                 ->join('qa_threads', 'qa_threads.id', '=', 'source.qa_thread_id')
