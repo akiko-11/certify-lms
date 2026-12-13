@@ -6,10 +6,15 @@ namespace Tests\Feature\Http\Enrollment;
 
 use App\Enums\EnrollmentStatus;
 use App\Models\Certification;
+use App\Models\Chapter;
 use App\Models\Enrollment;
 use App\Models\MockExam;
 use App\Models\MockExamSession;
+use App\Models\Part;
+use App\Models\Section;
+use App\Models\SectionProgress;
 use App\Models\User;
+use App\Services\Learning\ProgressSummary;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -56,6 +61,43 @@ class EnrollmentControllerTest extends TestCase
         $response = $this->actingAs($student)->get(route('enrollments.show', $otherEnrollment));
 
         $response->assertForbidden();
+    }
+
+    public function test_admin_sees_learning_progress_for_a_deleted_enrollment(): void
+    {
+        $admin = User::factory()->admin()->inProgress()->create();
+        $certification = Certification::factory()->published()->create();
+        $enrollment = Enrollment::factory()->for($certification)->learning()->create();
+        $completedPart = Part::factory()->forCertification($certification)->published()->create();
+        $completedChapter = Chapter::factory()->forPart($completedPart)->published()->create();
+        Chapter::factory()->forPart($completedPart)->published()->create();
+        $unreadPart = Part::factory()->forCertification($certification)->published()->create();
+        $unreadChapter = Chapter::factory()->forPart($unreadPart)->published()->create();
+        Section::factory()->forChapter($unreadChapter)->published()->create();
+
+        $readSections = Section::factory()->forChapter($completedChapter)->published()->count(2)->create();
+        foreach ($readSections as $section) {
+            SectionProgress::factory()->forEnrollment($enrollment)->forSection($section)->create();
+        }
+        $enrollment->delete();
+
+        $response = $this->actingAs($admin)->get(route('enrollments.show', $enrollment));
+
+        $this->assertSoftDeleted($enrollment);
+        $response->assertOk()->assertViewIs('enrollment.show');
+        $progress = $response->viewData('progress');
+        $this->assertInstanceOf(ProgressSummary::class, $progress);
+        $this->assertSame(2, $progress->sectionsCompleted);
+        $this->assertSame(3, $progress->sectionsTotal);
+        $this->assertSame(0.6667, $progress->sectionCompletionRatio);
+        $this->assertSame(1, $progress->chaptersCompleted);
+        $this->assertSame(3, $progress->chaptersTotal);
+        $this->assertSame(0.3333, $progress->chapterCompletionRatio);
+        $this->assertSame(1, $progress->partsCompleted);
+        $this->assertSame(2, $progress->partsTotal);
+        $this->assertSame(0.5, $progress->partCompletionRatio);
+        $this->assertSame(0.6667, $progress->overallCompletionRatio);
+        $response->assertSeeTextInOrder(['全体進捗(Section 単位)', '67%', 'Section', '2 / 3', 'Chapter', '1 / 3', 'Part', '1 / 2']);
     }
 
     public function test_store_creates_enrollment_for_published_certification(): void

@@ -12,9 +12,14 @@ use App\Models\LearningSession;
 use App\Models\Part;
 use App\Models\Plan;
 use App\Models\Section;
+use App\Models\SectionProgress;
 use App\Models\User;
 use App\Services\EnrollmentStatsService;
+use App\UseCases\Dashboard\ViewModels\StudentEnrollmentCard;
+use DOMDocument;
+use DOMXPath;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Mockery;
 use Tests\TestCase;
 
@@ -57,6 +62,67 @@ class DashboardControllerTest extends TestCase
 
         $response->assertOk();
         $response->assertViewIs('dashboard.student');
+    }
+
+    public function test_student_dashboard_displays_rounded_and_zero_progress(): void
+    {
+        $plan = Plan::factory()->published()->create();
+        $student = User::factory()->student()->inProgress()->withPlan($plan)->create();
+        $certification = Certification::factory()->published()->create();
+        $enrollment = Enrollment::factory()->for($student)->for($certification)->learning()->create();
+        $emptyCertification = Certification::factory()->published()->create();
+        $emptyEnrollment = Enrollment::factory()->for($student)->for($emptyCertification)->learning()->create();
+        $part = Part::factory()->forCertification($certification)->published()->create();
+        $chapter = Chapter::factory()->forPart($part)->published()->create();
+        $sections = Section::factory()->forChapter($chapter)->published()->count(201)->create();
+        SectionProgress::factory()->forEnrollment($enrollment)->forSection($sections->first())->create();
+
+        $response = $this->actingAs($student)->get(route('dashboard.index'));
+
+        $response->assertOk()->assertViewIs('dashboard.student');
+        $cards = $response->viewData('viewModel')->enrollmentCards;
+        $this->assertCount(2, $cards);
+
+        foreach ([[$enrollment, 0.005, '1%'], [$emptyEnrollment, 0.0, '0%']] as [$target, $ratio, $percent]) {
+            $card = $cards->firstWhere('enrollmentId', $target->id);
+            $this->assertInstanceOf(StudentEnrollmentCard::class, $card);
+            $this->assertSame($ratio, $card->progressRatio);
+
+            $html = $this->enrollmentCardHtml($response->getContent(), $target);
+            $this->assertMatchesRegularExpression('/>\s*'.preg_quote($percent, '/').'\s*</', $html);
+            $this->assertStringContainsString('style="width: '.$percent.'"', $html);
+        }
+    }
+
+    public function test_student_dashboard_hides_progress_when_batch_query_throws(): void
+    {
+        $plan = Plan::factory()->published()->create();
+        $student = User::factory()->student()->inProgress()->withPlan($plan)->create();
+        $certification = Certification::factory()->published()->create();
+        $enrollment = Enrollment::factory()->for($student)->for($certification)->learning()->create();
+
+        $injected = false;
+        DB::connection()->beforeExecuting(function (string $query) use (&$injected): void {
+            if ($injected || ! str_contains($query, 'enrollments.id AS enrollment_id, COUNT(sections.id) AS total, COUNT(section_progresses.id) AS done')) {
+                return;
+            }
+
+            $injected = true;
+
+            throw new \RuntimeException('Student dashboard progress query failed');
+        });
+
+        $response = $this->actingAs($student)->get(route('dashboard.index'));
+
+        $this->assertTrue($injected, '受講登録別の進捗集計SELECTに例外を注入したこと');
+        $response->assertOk()->assertViewIs('dashboard.student');
+        $card = $response->viewData('viewModel')->enrollmentCards->firstWhere('enrollmentId', $enrollment->id);
+        $this->assertInstanceOf(StudentEnrollmentCard::class, $card);
+        $this->assertNull($card->progressRatio);
+
+        $html = $this->enrollmentCardHtml($response->getContent(), $enrollment);
+        $this->assertStringContainsString('進捗を取得できませんでした。', $html);
+        $this->assertStringNotContainsString('style="width:', $html);
     }
 
     public function test_graduated_student_sees_graduated_dashboard_blade(): void
@@ -130,5 +196,18 @@ class DashboardControllerTest extends TestCase
         $response->assertOk();
         $response->assertViewIs('dashboard.admin');
         $response->assertSee('まずはプランを作成してユーザーを招待してください');
+    }
+
+    private function enrollmentCardHtml(string $html, Enrollment $enrollment): string
+    {
+        $document = new DOMDocument;
+        $document->loadHTML('<?xml encoding="UTF-8">'.$html, LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new DOMXPath($document);
+        $url = route('enrollments.show', $enrollment);
+        $cards = $xpath->query("//article[header//a[@href='{$url}']]");
+
+        $this->assertCount(1, $cards);
+
+        return $document->saveHTML($cards->item(0));
     }
 }

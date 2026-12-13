@@ -12,7 +12,12 @@ use App\Models\Enrollment;
 use App\Models\LearningSession;
 use App\Models\Part;
 use App\Models\Section;
+use App\Models\SectionProgress;
 use App\Models\User;
+use App\Services\Learning\ProgressSummary;
+use DOMDocument;
+use DOMElement;
+use DOMXPath;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -67,6 +72,32 @@ class BrowseControllerTest extends TestCase
         $response->assertViewIs('learning.enrollments.show');
     }
 
+    public function test_enrollment_progress_is_the_same_on_contents_and_quizzes_tabs(): void
+    {
+        [$student, $certification] = $this->buildStudentAndCertification(EnrollmentStatus::Passed);
+        $enrollment = $student->enrollments()->sole();
+        $part = Part::factory()->forCertification($certification)->published()->create();
+        $chapter = Chapter::factory()->forPart($part)->published()->create();
+        $sections = Section::factory()->forChapter($chapter)->published()->count(2)->create();
+        SectionProgress::factory()->forEnrollment($enrollment)->forSection($sections->first())->create();
+
+        $this->actingAs($student);
+
+        foreach (['contents', 'quizzes'] as $tab) {
+            $response = $this->get(route('learning.enrollments.show', ['enrollment' => $enrollment, 'tab' => $tab]));
+
+            $response->assertOk()
+                ->assertViewIs('learning.enrollments.show')
+                ->assertViewHas('tab', $tab)
+                ->assertSeeTextInOrder(['読了 Section', '1 / 2', '50% 達成']);
+            $progress = $response->viewData('progress');
+            $this->assertInstanceOf(ProgressSummary::class, $progress);
+            $this->assertSame(1, $progress->sectionsCompleted);
+            $this->assertSame(2, $progress->sectionsTotal);
+            $this->assertSame(0.5, $progress->overallCompletionRatio);
+        }
+    }
+
     public function test_show_enrollment_forbidden_for_other_student(): void
     {
         $student = User::factory()->student()->inProgress()->create();
@@ -85,6 +116,44 @@ class BrowseControllerTest extends TestCase
         $response = $this->actingAs($student)->get(route('learning.parts.show', $part));
 
         $response->assertOk();
+    }
+
+    public function test_part_displays_completed_partial_and_empty_chapters(): void
+    {
+        [$student, $certification] = $this->buildStudentAndCertification();
+        $enrollment = $student->enrollments()->sole();
+        $part = Part::factory()->forCertification($certification)->published()->create();
+        $completed = Chapter::factory()->forPart($part)->published()->create(['order' => 1]);
+        $partial = Chapter::factory()->forPart($part)->published()->create(['order' => 2]);
+        $empty = Chapter::factory()->forPart($part)->published()->create(['order' => 3]);
+        $completedSection = Section::factory()->forChapter($completed)->published()->create();
+        $partialSections = Section::factory()->forChapter($partial)->published()->count(201)->create();
+        SectionProgress::factory()->forEnrollment($enrollment)->forSection($completedSection)->create();
+        SectionProgress::factory()->forEnrollment($enrollment)->forSection($partialSections->first())->create();
+
+        $response = $this->actingAs($student)->get(route('learning.parts.show', $part));
+
+        $response->assertOk()->assertViewIs('learning.parts.show');
+        $chapters = $response->viewData('chapters')->keyBy('id');
+        $document = new DOMDocument;
+        $document->loadHTML('<?xml encoding="UTF-8">'.$response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING);
+        $xpath = new DOMXPath($document);
+
+        foreach ([
+            [$completed, 1, '読了済', ''],
+            [$partial, 201, '1 / 201 読了', 'width: 0%'],
+            [$empty, 0, 'Section なし', ''],
+        ] as [$chapter, $total, $label, $gaugeStyle]) {
+            $url = route('learning.chapters.show', $chapter);
+            $rows = $xpath->query("//a[@href='{$url}']");
+
+            $this->assertSame($total, (int) $chapters->get($chapter->id)->sections_total_count);
+            $this->assertCount(1, $rows);
+            $row = $rows->item(0);
+            $this->assertInstanceOf(DOMElement::class, $row);
+            $this->assertStringContainsString($label, $row->textContent);
+            $this->assertSame($gaugeStyle, $xpath->evaluate('string(.//div[starts-with(@style, "width:")]/@style)', $row));
+        }
     }
 
     public function test_show_part_forbidden_for_non_enrolled_student(): void
