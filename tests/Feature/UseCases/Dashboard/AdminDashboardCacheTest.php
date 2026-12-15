@@ -7,154 +7,308 @@ namespace Tests\Feature\UseCases\Dashboard;
 use App\Enums\EnrollmentStatus;
 use App\Models\Certification;
 use App\Models\Enrollment;
+use App\Models\MockExam;
+use App\Models\MockExamSession;
 use App\Models\User;
+use App\Services\EnrollmentStatsService;
 use App\Services\EnrollmentStatusChangeService;
 use App\UseCases\Dashboard\FetchAdminDashboardAction;
-use Illuminate\Foundation\Testing\RefreshDatabase;
+use App\UseCases\Dashboard\ViewModels\AdminDashboardViewModel;
+use App\UseCases\Enrollment\DestroyAction;
+use App\UseCases\Enrollment\FailAction;
+use App\UseCases\Enrollment\ReceiveCertificateAction;
+use App\UseCases\Enrollment\ResumeAction;
+use App\UseCases\Enrollment\StoreAction;
+use Illuminate\Cache\Repository;
+use Illuminate\Contracts\Debug\ExceptionHandler;
+use Illuminate\Foundation\Testing\DatabaseMigrations;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 use Tests\TestCase;
 
-/**
- * 管理者ダッシュボード集計のキャッシュ挙動を検証する Feature テスト。
- * 全体 KPI と資格別修了率の 2 キーそれぞれについて、連続表示で集計が Cache::remember から
- * 再利用されること(重い集計を再実行しない)と、受講状態の遷移(EnrollmentStatusChangeService)で
- * 両キーが無効化され最新値に更新されること(片方の forget 漏れも検出する)を網羅する。
- */
 class AdminDashboardCacheTest extends TestCase
 {
-    use RefreshDatabase;
+    use DatabaseMigrations;
+
+    private const KPI = 'test.dashboard.kpi';
+
+    private const RATE = 'test.dashboard.rate';
+
+    private const GENERATION = 'test.dashboard.generation';
+
+    private User $admin;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        config([
+            'dashboard.admin_kpi_cache_key' => self::KPI,
+            'dashboard.admin_completion_rate_cache_key' => self::RATE,
+            'dashboard.admin_cache_generation_key' => self::GENERATION,
+            'dashboard.admin_cache_ttl' => 300,
+        ]);
+        $this->admin = User::factory()->admin()->inProgress()->create();
+    }
 
     public function test_admin_kpi_is_served_from_cache_on_second_fetch(): void
     {
-        // Arrange: admin + 受講中 2 件、キャッシュは空の状態から始める
-        $admin = User::factory()->admin()->inProgress()->create();
-        $cert = Certification::factory()->published()->create();
-        Enrollment::factory()->for($cert)->learning()->count(2)->create();
-        Cache::flush();
+        Enrollment::factory()->learning()->count(2)->create();
+        $first = $this->fetch();
+        Enrollment::factory()->learning()->count(3)->create();
 
-        // Act: 1 回目で集計してキャッシュ → 無効化経路を通さず DB を直接増やす → クエリ計測しつつ 2 回目
-        $first = app(FetchAdminDashboardAction::class)($admin);
-        Enrollment::factory()->for($cert)->learning()->count(3)->create();
+        $second = $this->fetchWithoutQueries();
 
-        $queryCount = 0;
-        DB::listen(function () use (&$queryCount): void {
-            $queryCount++;
-        });
-        $second = app(FetchAdminDashboardAction::class)($admin);
-
-        // Assert: 2 回目はキャッシュヒットで重い集計クエリが 1 本も走らず、値も 1 回目のまま(直接 INSERT は反映されない)
         $this->assertSame(2, $first->kpi['learning_count']);
-        $this->assertSame(
-            2,
-            $second->kpi['learning_count'],
-            'TTL 内で無効化イベントが無ければ集計はキャッシュから返るはず(直接 INSERT は反映されない)',
-        );
-        $this->assertSame(
-            0,
-            $queryCount,
-            'キャッシュヒット時は重い集計クエリが 1 本も発行されないはず',
-        );
-        $this->assertTrue(
-            Cache::has(config('dashboard.admin_kpi_cache_key')),
-            '管理者 KPI 集計がキャッシュキーに保存されているはず',
-        );
+        $this->assertSame($first->kpi, $second->kpi);
+        $this->assertIsArray(Cache::get(self::KPI)['value']);
     }
 
     public function test_completion_rate_is_served_from_cache_on_second_fetch(): void
     {
-        // Arrange: admin + 受講中 2 件(修了率 0 %)、キャッシュは空の状態から始める
-        $admin = User::factory()->admin()->inProgress()->create();
-        $cert = Certification::factory()->published()->create();
-        Enrollment::factory()->for($cert)->learning()->count(2)->create();
-        Cache::flush();
+        $certification = Certification::factory()->create();
+        Enrollment::factory()->for($certification)->learning()->count(2)->create();
+        $first = $this->fetch();
+        Enrollment::factory()->for($certification)->passed()->create();
 
-        // Act: 1 回目で集計してキャッシュ → 無効化経路を通さず合格者を直接増やす → クエリ計測しつつ 2 回目
-        $first = app(FetchAdminDashboardAction::class)($admin);
-        Enrollment::factory()->for($cert)->passed()->create();
+        $second = $this->fetchWithoutQueries();
 
-        $queryCount = 0;
-        DB::listen(function () use (&$queryCount): void {
-            $queryCount++;
+        $this->assertSame(0.0, $first->completionRateByCertification->sole()['completion_rate']);
+        $this->assertSame($first->completionRateByCertification->all(), $second->completionRateByCertification->all());
+        $this->assertInstanceOf(Collection::class, Cache::get(self::RATE)['value']);
+    }
+
+    public function test_both_results_expire_at_the_configured_ttl(): void
+    {
+        config(['dashboard.admin_cache_ttl' => 12]);
+        $certification = Certification::factory()->create();
+        Enrollment::factory()->for($certification)->learning()->create();
+
+        $this->freezeTime(function () use ($certification): void {
+            $this->fetch();
+            $generation = Cache::get(self::GENERATION);
+            Enrollment::factory()->for($certification)->passed()->create();
+
+            $this->travel(11)->seconds();
+            $this->assertSame(1, $this->fetch()->kpi['total']);
+            $this->assertSame(0.0, $this->fetch()->completionRateByCertification->sole()['completion_rate']);
+
+            $this->travel(1)->seconds();
+            $updated = $this->fetch();
+            $this->assertSame(2, $updated->kpi['total']);
+            $this->assertSame(0.5, $updated->completionRateByCertification->sole()['completion_rate']);
+            $this->assertSame($generation, Cache::get(self::GENERATION));
         });
-        $second = app(FetchAdminDashboardAction::class)($admin);
-
-        // Assert: 2 回目はキャッシュヒットで集計クエリが走らず、修了率も 1 回目のまま(直接 INSERT は反映されない)
-        $firstRate = $first->completionRateByCertification->firstWhere('certification_id', $cert->id)['completion_rate'];
-        $secondRate = $second->completionRateByCertification->firstWhere('certification_id', $cert->id)['completion_rate'];
-
-        $this->assertSame(0.0, $firstRate);
-        $this->assertSame(
-            0.0,
-            $secondRate,
-            'TTL 内で無効化イベントが無ければ修了率はキャッシュから返るはず(直接 INSERT は反映されない)',
-        );
-        $this->assertSame(
-            0,
-            $queryCount,
-            'キャッシュヒット時は重い集計クエリが 1 本も発行されないはず',
-        );
-        $this->assertTrue(
-            Cache::has(config('dashboard.admin_completion_rate_cache_key')),
-            '資格別修了率の集計がキャッシュキーに保存されているはず',
-        );
     }
 
-    public function test_admin_kpi_cache_is_invalidated_on_enrollment_status_change(): void
+    public function test_empty_results_are_cached_and_reused(): void
     {
-        // Arrange: admin + 受講中 2 件を 1 度集計してキャッシュさせる
-        $admin = User::factory()->admin()->inProgress()->create();
-        $cert = Certification::factory()->published()->create();
-        $enrollments = Enrollment::factory()->for($cert)->learning()->count(2)->create();
-        Cache::flush();
-        app(FetchAdminDashboardAction::class)($admin);
+        $first = $this->fetch();
 
-        // Act: 1 件を合格に遷移(状態遷移チョークポイント経由でキャッシュが無効化される)
-        $target = $enrollments->first();
-        $target->update(['status' => EnrollmentStatus::Passed]);
+        $this->assertTrue($first->isEmptyState);
+        $this->assertSame(0, $first->kpi['total']);
+        $this->assertTrue($first->completionRateByCertification->isEmpty());
+        $this->assertCachesUseCurrentGeneration();
+        $this->assertTrue($this->fetchWithoutQueries()->isEmptyState);
+    }
+
+    #[DataProvider('stateTransitions')]
+    public function test_real_transition_invalidates_both_cached_results(
+        string $operation,
+        array $expectedCounts,
+        float $expectedRate,
+    ): void {
+        $certification = Certification::factory()->published()->create();
+        Enrollment::factory()->for($certification)->passed()->create();
+        $student = User::factory()->student()->inProgress()->create();
+        $enrollment = null;
+
+        if ($operation !== 'register') {
+            $enrollment = Enrollment::factory()->for($student)->for($certification)->learning()->create([
+                'status' => $operation === 'resume' ? EnrollmentStatus::Failed : EnrollmentStatus::Learning,
+                'exam_date' => $operation === 'auto-fail' ? now()->subDay()->toDateString() : null,
+            ]);
+        }
+
+        if ($operation === 'pass') {
+            $exam = MockExam::factory()->for($certification)->create(['is_published' => true]);
+            MockExamSession::factory()->for($enrollment)->for($exam)->create(['pass' => true]);
+        }
+
+        $this->fetch();
+        $previousGeneration = $this->assertCachesUseCurrentGeneration();
+        Cache::put('unrelated', 'keep', 300);
+
+        match ($operation) {
+            'register' => app(StoreAction::class)($student, ['certification_id' => $certification->id]),
+            'pass' => app(ReceiveCertificateAction::class)($enrollment),
+            'fail' => app(FailAction::class)($enrollment, $this->admin, null),
+            'auto-fail' => $this->artisan('enrollments:fail-expired')->assertSuccessful(),
+            'resume' => app(ResumeAction::class)($enrollment, $student),
+            'destroy' => app(DestroyAction::class)($enrollment),
+        };
+
+        $this->assertNotSame($previousGeneration, Cache::get(self::GENERATION));
+        $this->assertSame($previousGeneration, Cache::get(self::KPI)['generation']);
+        $this->assertSame($previousGeneration, Cache::get(self::RATE)['generation']);
+        $this->assertSame('keep', Cache::get('unrelated'));
+
+        $after = $this->fetch();
+        $this->assertSame($expectedCounts, array_intersect_key($after->kpi, $expectedCounts));
+        $this->assertSame($expectedRate, $after->completionRateByCertification->sole()['completion_rate']);
+        $this->assertCachesUseCurrentGeneration();
+    }
+
+    public static function stateTransitions(): array
+    {
+        return [
+            'register' => ['register', ['learning_count' => 1, 'passed_count' => 1, 'failed_count' => 0], 0.5],
+            'pass' => ['pass', ['learning_count' => 0, 'passed_count' => 2, 'failed_count' => 0], 1.0],
+            'manual failure' => ['fail', ['learning_count' => 0, 'passed_count' => 1, 'failed_count' => 1], 0.5],
+            'scheduled failure' => ['auto-fail', ['learning_count' => 0, 'passed_count' => 1, 'failed_count' => 1], 0.5],
+            'resume' => ['resume', ['learning_count' => 1, 'passed_count' => 1, 'failed_count' => 0], 0.5],
+            'withdraw from enrollment' => ['destroy', ['learning_count' => 0, 'passed_count' => 1, 'failed_count' => 0], 1.0],
+        ];
+    }
+
+    #[DataProvider('transactionOutcomes')]
+    public function test_outer_transaction_controls_invalidation(bool $commit): void
+    {
+        $enrollment = Enrollment::factory()->learning()->create();
+        $this->fetch();
+        $generation = $this->assertCachesUseCurrentGeneration();
+
+        $connection = $enrollment->getConnection();
+        $connection->beginTransaction();
+        try {
+            app(FailAction::class)($enrollment, $this->admin, null);
+            $this->assertSame(1, $connection->transactionLevel());
+            $this->assertSame($generation, $this->assertCachesUseCurrentGeneration());
+
+            $inTransaction = $this->fetch();
+            $this->assertSame(1, $inTransaction->kpi['failed_count']);
+            $this->assertSame(0, Cache::get(self::KPI)['value']['failed_count']);
+            $this->assertSame(0, Cache::get(self::RATE)['value']->sole()['failed']);
+            $this->assertSame($generation, $this->assertCachesUseCurrentGeneration());
+
+            if ($commit) {
+                $connection->commit();
+            } else {
+                $connection->rollBack();
+            }
+        } finally {
+            if ($connection->transactionLevel() > 0) {
+                $connection->rollBack(0);
+            }
+        }
+
+        if ($commit) {
+            $this->assertNotSame($generation, Cache::get(self::GENERATION));
+            $this->assertSame(1, $this->fetch()->kpi['failed_count']);
+        } else {
+            $this->assertSame(EnrollmentStatus::Learning, $enrollment->fresh()->status);
+            $this->assertSame($generation, $this->assertCachesUseCurrentGeneration());
+            $this->assertSame(0, $this->fetchWithoutQueries()->kpi['failed_count']);
+        }
+    }
+
+    public static function transactionOutcomes(): array
+    {
+        return ['commit' => [true], 'rollback' => [false]];
+    }
+
+    public function test_logging_a_transition_outside_a_transaction_invalidates_both_results(): void
+    {
+        $enrollment = Enrollment::factory()->learning()->create();
+        $this->fetch();
+        $generation = $this->assertCachesUseCurrentGeneration();
+
+        $enrollment->update(['status' => EnrollmentStatus::Passed]);
         app(EnrollmentStatusChangeService::class)->recordStatusChange(
-            $target,
+            $enrollment,
             EnrollmentStatus::Learning,
             EnrollmentStatus::Passed,
-            $admin,
+            $this->admin,
         );
-        $after = app(FetchAdminDashboardAction::class)($admin);
 
-        // Assert: KPI キャッシュが無効化され、最新の集計(learning 1 / passed 1)が返る
-        $this->assertSame(
-            1,
-            $after->kpi['learning_count'],
-            '状態遷移後は KPI キャッシュが無効化され、最新の受講中件数が返るはず',
-        );
+        $this->assertNotSame($generation, Cache::get(self::GENERATION));
+        $after = $this->fetch();
         $this->assertSame(1, $after->kpi['passed_count']);
+        $this->assertSame(1.0, $after->completionRateByCertification->sole()['completion_rate']);
+        $this->assertCachesUseCurrentGeneration();
     }
 
-    public function test_completion_rate_cache_is_invalidated_on_enrollment_status_change(): void
+    public function test_failed_aggregation_is_reported_once_and_retried_on_the_next_fetch(): void
     {
-        // Arrange: admin + 受講中 2 件(修了率 0 %)を 1 度集計してキャッシュさせる
-        $admin = User::factory()->admin()->inProgress()->create();
-        $cert = Certification::factory()->published()->create();
-        $enrollments = Enrollment::factory()->for($cert)->learning()->count(2)->create();
-        Cache::flush();
-        app(FetchAdminDashboardAction::class)($admin);
+        $stats = $this->partialMock(EnrollmentStatsService::class);
+        $stats->shouldReceive('adminKpi')->once()->andThrow(new RuntimeException('KPI query failed'));
+        $stats->shouldReceive('adminKpi')->once()->passthru();
+        $this->mock(ExceptionHandler::class)
+            ->shouldReceive('report')->once()->with(Mockery::on(
+                fn (RuntimeException $exception) => $exception->getMessage() === 'KPI query failed',
+            ));
 
-        // Act: 1 件を合格に遷移(状態遷移チョークポイント経由でキャッシュが無効化される)
-        $target = $enrollments->first();
-        $target->update(['status' => EnrollmentStatus::Passed]);
-        app(EnrollmentStatusChangeService::class)->recordStatusChange(
-            $target,
-            EnrollmentStatus::Learning,
-            EnrollmentStatus::Passed,
-            $admin,
-        );
-        $after = app(FetchAdminDashboardAction::class)($admin);
+        $first = $this->fetch();
 
-        // Assert: 修了率キャッシュも無効化され、最新の修了率(合格 1 / 全 2 = 0.5)が返る
-        $afterRate = $after->completionRateByCertification->firstWhere('certification_id', $cert->id)['completion_rate'];
-        $this->assertSame(
-            0.5,
-            $afterRate,
-            '状態遷移後は修了率キャッシュも無効化され、最新の修了率(1/2)が返るはず',
-        );
+        $this->assertNull($first->kpi);
+        $this->assertTrue($first->completionRateByCertification->isEmpty());
+        $this->assertFalse(Cache::has(self::KPI));
+        $this->assertTrue(Cache::has(self::RATE));
+        $this->assertSame(0, $this->fetch()->kpi['total']);
+        $this->assertCachesUseCurrentGeneration();
+    }
+
+    public function test_invalidation_failure_after_commit_does_not_fail_the_state_change(): void
+    {
+        $enrollment = Enrollment::factory()->learning()->create();
+        $this->fetch();
+        $generation = $this->assertCachesUseCurrentGeneration();
+        $repository = Mockery::mock(Repository::class, [Cache::getStore()])->makePartial();
+        $repository->shouldReceive('put')->once()->with(self::GENERATION, Mockery::type('string'), 86_400)->andReturnFalse();
+        $this->app->instance('cache.store', $repository);
+        $this->mock(ExceptionHandler::class)->shouldReceive('report')->once()->with(Mockery::type(RuntimeException::class))
+            ->andThrow(new RuntimeException('error reporter unavailable'));
+
+        $after = app(FailAction::class)($enrollment, $this->admin, null);
+
+        $this->assertSame(EnrollmentStatus::Failed, $after->status);
+        $this->assertSame(EnrollmentStatus::Failed, $enrollment->fresh()->status);
+        $this->assertSame(0, $enrollment->getConnection()->transactionLevel());
+        $this->assertSame($generation, $this->assertCachesUseCurrentGeneration());
+    }
+
+    private function assertCachesUseCurrentGeneration(): string
+    {
+        $generation = Cache::get(self::GENERATION);
+        $this->assertIsString($generation);
+        $this->assertSame($generation, Cache::get(self::KPI)['generation']);
+        $this->assertSame($generation, Cache::get(self::RATE)['generation']);
+
+        return $generation;
+    }
+
+    private function fetch(): AdminDashboardViewModel
+    {
+        return app(FetchAdminDashboardAction::class)($this->admin);
+    }
+
+    private function fetchWithoutQueries(): AdminDashboardViewModel
+    {
+        $connection = DB::connection();
+        $connection->flushQueryLog();
+        $connection->enableQueryLog();
+        try {
+            $view = $this->fetch();
+            $this->assertSame([], $connection->getQueryLog());
+
+            return $view;
+        } finally {
+            $connection->disableQueryLog();
+            $connection->flushQueryLog();
+        }
     }
 }

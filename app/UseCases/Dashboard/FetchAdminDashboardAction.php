@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\UseCases\Dashboard;
 
+use App\Cache\AdminDashboardCache;
 use App\Http\Controllers\DashboardController;
 use App\Models\User;
 use App\Services\EnrollmentStatsService;
@@ -26,12 +27,19 @@ final class FetchAdminDashboardAction
 
     public function __construct(
         private readonly EnrollmentStatsService $stats,
+        private readonly AdminDashboardCache $cache,
     ) {}
 
     public function __invoke(User $admin): AdminDashboardViewModel
     {
-        $kpi = $this->safe(fn () => $this->stats->adminKpi());
-        $completionRate = $this->safe(fn () => $this->stats->completionRateByCertification());
+        $kpi = $this->safe(fn () => $this->cache->remember(
+            config('dashboard.admin_kpi_cache_key'),
+            $this->stats->adminKpi(...),
+        ));
+        $completionRate = $this->safe(fn () => $this->cache->remember(
+            config('dashboard.admin_completion_rate_cache_key'),
+            $this->stats->completionRateByCertification(...),
+        ));
 
         $byCertificationTop10 = $kpi !== null
             ? collect($kpi['by_certification'])->take(10)
