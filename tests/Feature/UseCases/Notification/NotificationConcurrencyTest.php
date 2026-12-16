@@ -6,11 +6,11 @@ namespace Tests\Feature\UseCases\Notification;
 
 use App\Enums\NotificationType;
 use App\Models\Meeting;
+use App\Models\NotificationDispatch;
 use App\Models\QaThread;
 use App\Models\User;
 use App\Notifications\BusinessNotificationMail;
 use App\Services\NotificationDeliveryService;
-use App\UseCases\Meeting\SendMeetingRemindersAction;
 use App\UseCases\Notification\MarkAllAsReadAction;
 use App\UseCases\QaReply\StoreAction;
 use App\UseCases\User\WithdrawAction;
@@ -24,13 +24,17 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Feature\Queue\QueuedNotificationDeliveryTest;
+use Tests\Support\ClearsNotificationFixtures;
 use Tests\Support\CreatesBusinessNotifications;
 use Tests\TestCase;
 use Throwable;
 
 final class NotificationConcurrencyTest extends TestCase
 {
-    use CreatesBusinessNotifications, DatabaseMigrations;
+    use ClearsNotificationFixtures, CreatesBusinessNotifications, DatabaseMigrations {
+        ClearsNotificationFixtures::afterRefreshingDatabase insteadof DatabaseMigrations;
+    }
 
     public function test_read_all_serializes_with_recipient_lock_and_respects_commit_order(): void
     {
@@ -82,6 +86,7 @@ final class NotificationConcurrencyTest extends TestCase
     public function test_real_outer_commit_sends_and_real_rollback_does_not(): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         $thread = QaThread::factory()->create();
         $answerer = User::factory()->student()->create();
         $action = app(StoreAction::class);
@@ -97,6 +102,8 @@ final class NotificationConcurrencyTest extends TestCase
         $saved = $action($thread, $answerer, ['body' => 'コミット']);
         Notification::assertNothingSent();
         DB::commit();
+        $this->assertDatabaseCount('jobs', 1);
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain());
         $this->assertDatabaseHas('notifications', ['source_id' => $saved->id]);
         $this->assertDatabaseHas('notification_mail_claims', ['source_id' => $saved->id]);
         Notification::assertSentToTimes($thread->user, BusinessNotificationMail::class, 1);
@@ -105,6 +112,7 @@ final class NotificationConcurrencyTest extends TestCase
     public function test_m3_two_delivery_calls_contend_for_an_uncommitted_mail_claim(): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         Log::spy();
         $student = User::factory()->student()->create();
         $coach = User::factory()->coach()->create();
@@ -113,12 +121,6 @@ final class NotificationConcurrencyTest extends TestCase
 
         $this->withPeer(function (Connection $primary, Connection $peer) use ($delivery, $meeting, $student, $coach): void {
             $overlap = false;
-            $primary->beforeExecuting(static function (string $sql) use ($primary, &$overlap): void {
-                if (! $overlap && str_starts_with($sql, 'insert into `notification_mail_claims`')) {
-                    $primary->beginTransaction();
-                }
-            });
-
             // The INSERT has run on the primary connection, but is not yet visible to the peer.
             DB::listen(function (QueryExecuted $query) use ($primary, $peer, $delivery, $meeting, $student, &$overlap): void {
                 if ($query->connection !== $primary || $overlap || ! str_starts_with($query->sql, 'insert into `notification_mail_claims`')) {
@@ -127,17 +129,23 @@ final class NotificationConcurrencyTest extends TestCase
                 $overlap = true;
                 $this->assertSame(1, $primary->transactionLevel());
                 $this->assertSame(0, $peer->table('notification_mail_claims')->count());
-                $this->onPeer(fn () => $delivery->deliver(NotificationType::MeetingReserved, $meeting->id, $student->id));
+                $this->onPeer(function () use ($delivery, $meeting, $student): void {
+                    try {
+                        $this->deliverReservation($delivery, $meeting, $student);
+                        $this->fail('The recipient must still be locked.');
+                    } catch (QueryException $failure) {
+                        $this->assertEquals(1205, $failure->errorInfo[1]);
+                    }
+                });
                 Notification::assertNothingSent();
-                Log::shouldHaveReceived('warning')->once()->withArgs(
+                Log::shouldHaveReceived('warning')->withArgs(
                     fn (string $message, array $context) => $context['stage'] === 'mail_claim' && $context['exception'] === QueryException::class
-                );
-                $primary->commit();
+                )->once();
             });
 
-            $delivery->deliver(NotificationType::MeetingReserved, $meeting->id, $student->id);
+            $this->deliverReservation($delivery, $meeting, $student);
             $this->assertTrue($overlap);
-            $this->onPeer(fn () => $delivery->deliver(NotificationType::MeetingReserved, $meeting->id, $student->id));
+            $this->onPeer(fn () => $this->deliverReservation($delivery, $meeting, $student));
 
             $this->assertDatabaseCount('notifications', 1);
             $this->assertDatabaseCount('notification_mail_claims', 1);
@@ -148,6 +156,7 @@ final class NotificationConcurrencyTest extends TestCase
     public function test_m3_real_registration_and_read_all_block_each_other_in_both_directions(): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         Log::spy();
         $student = User::factory()->student()->create();
         $coach = User::factory()->coach()->create();
@@ -175,7 +184,7 @@ final class NotificationConcurrencyTest extends TestCase
                 });
             });
 
-            $delivery->deliver(NotificationType::MeetingReserved, $before->id, $student->id);
+            $this->deliverReservation($delivery, $before, $student);
             $this->assertTrue($registrationReached);
 
             $primary->beforeExecuting(function (string $sql) use ($delivery, $student, $after, &$readAllReached): void {
@@ -183,11 +192,18 @@ final class NotificationConcurrencyTest extends TestCase
                     return;
                 }
                 $readAllReached = true;
-                $this->onPeer(fn () => $delivery->deliver(NotificationType::MeetingReserved, $after->id, $student->id));
+                $this->onPeer(function () use ($delivery, $after, $student): void {
+                    try {
+                        $this->deliverReservation($delivery, $after, $student);
+                        $this->fail('The read-all transaction must still hold the recipient lock.');
+                    } catch (QueryException $failure) {
+                        $this->assertEquals(1205, $failure->errorInfo[1]);
+                    }
+                });
                 $this->assertDatabaseMissing('notifications', ['source_id' => $after->id]);
-                Log::shouldHaveReceived('warning')->once()->withArgs(
+                Log::shouldHaveReceived('warning')->withArgs(
                     fn (string $message, array $context) => $context['stage'] === 'database' && $context['exception'] === QueryException::class
-                );
+                )->once();
             });
 
             $readAll($coach);
@@ -196,7 +212,7 @@ final class NotificationConcurrencyTest extends TestCase
             $this->assertNotNull($first->read_at);
 
             // Re-invoke the same event after the lock is released to check the committed ordering.
-            $this->onPeer(fn () => $delivery->deliver(NotificationType::MeetingReserved, $after->id, $student->id));
+            $this->onPeer(fn () => $this->deliverReservation($delivery, $after, $student));
             $late = $coach->notifications()->where('source_id', $after->id)->sole();
             $this->assertNull($late->read_at);
             $this->travel(1)->minute();
@@ -230,7 +246,7 @@ final class NotificationConcurrencyTest extends TestCase
                         } catch (QueryException $failure) {
                             $observation['driver_code'] = $failure->errorInfo[1] ?? null;
                         }
-                        $this->onPeer(fn () => app(SendMeetingRemindersAction::class)(NotificationType::MeetingReminderEve));
+                        $this->onPeer(fn () => $this->deliverReminder($meeting));
                         $observation['in_app_during'] = $peer->table('notifications')->where('notifiable_id', $meeting->student_id)->count();
                         $observation['claims_during'] = $peer->table('notification_mail_claims')->where('notifiable_id', $meeting->student_id)->count();
                         $observation['mail_during'] = Mail::getSymfonyTransport()->messages()->filter(
@@ -243,6 +259,7 @@ final class NotificationConcurrencyTest extends TestCase
                 });
 
                 $this->artisan('notifications:send-meeting-reminders', ['--window' => 'eve'])->assertSuccessful();
+                $this->assertSame([], QueuedNotificationDeliveryTest::drain('meeting-reminders'));
             } finally {
                 $primary->setEventDispatcher($events);
             }
@@ -265,7 +282,7 @@ final class NotificationConcurrencyTest extends TestCase
             $this->assertDatabaseCount('notification_mail_claims', 2);
             $this->assertCount(2, Mail::getSymfonyTransport()->messages());
 
-            $this->onPeer(fn () => app(SendMeetingRemindersAction::class)(NotificationType::MeetingReminderEve));
+            $this->onPeer(fn () => $this->deliverReminder($meeting));
 
             $this->assertDatabaseCount('notifications', 2);
             $this->assertDatabaseCount('notification_mail_claims', 2);
@@ -299,6 +316,7 @@ final class NotificationConcurrencyTest extends TestCase
             });
 
             $this->artisan('notifications:send-meeting-reminders', ['--window' => 'eve'])->assertSuccessful();
+            $this->assertSame([], QueuedNotificationDeliveryTest::drain('meeting-reminders'));
 
             $this->assertTrue($observation['completed'] ?? false);
             $this->assertSame('testing', $observation['db']);
@@ -323,7 +341,6 @@ final class NotificationConcurrencyTest extends TestCase
 
         $this->withPeer(function (Connection $primary, Connection $peer) use ($meeting, $student, $previous): void {
             $readAll = app(MarkAllAsReadAction::class);
-            $remind = app(SendMeetingRemindersAction::class);
             $observation = [];
             $lockedRecipientQueryReached = false;
             $peer->beforeExecuting(static function (string $sql, array $bindings) use ($student, &$lockedRecipientQueryReached): void {
@@ -335,14 +352,14 @@ final class NotificationConcurrencyTest extends TestCase
             $events = $primary->getEventDispatcher();
             $primary->setEventDispatcher(clone $events);
             try {
-                $primary->listen(function (QueryExecuted $query) use ($primary, $peer, $remind, $meeting, &$observation): void {
+                $primary->listen(function (QueryExecuted $query) use ($primary, $peer, $meeting, &$observation): void {
                     if ($query->connection !== $primary || $observation !== [] || ! str_starts_with($query->sql, 'update `notifications`')) {
                         return;
                     }
 
                     $observation['level'] = $primary->transactionLevel();
                     try {
-                        $this->onPeer(fn () => $remind(NotificationType::MeetingReminderEve));
+                        $this->onPeer(fn () => $this->deliverReminder($meeting));
                         $observation['student_notices'] = $peer->table('notifications')->where('notifiable_id', $meeting->student_id)->count();
                         $observation['coach_claims'] = $peer->table('notification_mail_claims')->where('notifiable_id', $meeting->coach_id)->count();
                         $observation['completed'] = true;
@@ -364,7 +381,7 @@ final class NotificationConcurrencyTest extends TestCase
             $this->assertNotNull($previous->fresh()->read_at);
             $this->assertCount(1, Mail::getSymfonyTransport()->messages());
 
-            $this->onPeer(fn () => $remind(NotificationType::MeetingReminderEve));
+            $this->onPeer(fn () => $this->deliverReminder($meeting));
             $this->assertNull($student->notifications()->where('type', 'meeting_reminder_eve')->sole()->read_at);
             $this->assertDatabaseCount('notifications', 3);
             $this->assertDatabaseCount('notification_mail_claims', 2);
@@ -377,10 +394,8 @@ final class NotificationConcurrencyTest extends TestCase
     {
         $meeting = Meeting::factory()->create(['scheduled_at' => now()->addDay()->startOfDay()]);
         $student = $meeting->student;
-        Notification::fake();
 
         $this->withPeer(function (Connection $primary, Connection $peer) use ($change, $meeting, $student): void {
-            $remind = app(SendMeetingRemindersAction::class);
             $primary->beginTransaction();
             try {
                 if ($change === 'cancel') {
@@ -391,7 +406,7 @@ final class NotificationConcurrencyTest extends TestCase
 
                 $this->assertSame(1, $primary->transactionLevel());
                 $this->assertSame('testing', $peer->selectOne('select database() as db')->db);
-                $this->onPeer(fn () => $remind(NotificationType::MeetingReminderEve));
+                $this->onPeer(fn () => $this->deliverReminder($meeting));
                 $this->assertDatabaseMissing('notification_mail_claims', ['source_id' => $meeting->id, 'notifiable_id' => $student->id]);
                 $this->assertCount($change === 'cancel' ? 0 : 1, Mail::getSymfonyTransport()->messages());
                 $primary->commit();
@@ -401,7 +416,7 @@ final class NotificationConcurrencyTest extends TestCase
                 }
             }
 
-            $this->onPeer(fn () => $remind(NotificationType::MeetingReminderEve));
+            $this->onPeer(fn () => $this->deliverReminder($meeting));
             $reminders = $peer->table('notifications')->where('source_id', $meeting->id)->where('type', 'meeting_reminder_eve');
             $this->assertSame(0, (clone $reminders)->where('notifiable_id', $student->id)->count());
             $this->assertSame($change === 'cancel' ? 0 : 1, $reminders->count());
@@ -412,6 +427,36 @@ final class NotificationConcurrencyTest extends TestCase
     public static function concurrentMeetingChanges(): array
     {
         return [['cancel'], ['withdraw']];
+    }
+
+    private function deliverReservation(NotificationDeliveryService $delivery, Meeting $meeting, User $actor): void
+    {
+        $request = new NotificationDispatch([
+            'type' => NotificationType::MeetingReserved,
+            'source_id' => $meeting->id,
+            'context' => ['actor_name' => $actor->name],
+        ]);
+        $delivery->deliver($request, $meeting->coach_id, (string) Str::uuid());
+    }
+
+    private function deliverReminder(Meeting $meeting): void
+    {
+        $request = new NotificationDispatch([
+            'type' => NotificationType::MeetingReminderEve,
+            'source_id' => $meeting->id,
+            'context' => [
+                'scheduled_at' => $meeting->scheduled_at->toDateTimeString(),
+                'enrollment_id' => $meeting->enrollment_id,
+                'certification_name' => $meeting->enrollment->certification->name,
+            ],
+        ]);
+        foreach ([$meeting->student_id, $meeting->coach_id] as $recipientId) {
+            try {
+                app(NotificationDeliveryService::class)->deliver($request, $recipientId, (string) Str::uuid());
+            } catch (QueryException $failure) {
+                $this->assertEquals(1205, $failure->errorInfo[1]);
+            }
+        }
     }
 
     private function withPeer(callable $test): void

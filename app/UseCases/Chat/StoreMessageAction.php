@@ -5,12 +5,14 @@ declare(strict_types=1);
 namespace App\UseCases\Chat;
 
 use App\Enums\NotificationType;
+use App\Enums\UserRole;
+use App\Enums\UserStatus;
 use App\Events\ChatMessageSent;
 use App\Models\ChatMember;
 use App\Models\ChatMessage;
 use App\Models\ChatRoom;
 use App\Models\User;
-use App\Services\NotificationDeliveryService;
+use App\Services\NotificationDispatchService;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -40,11 +42,22 @@ final class StoreMessageAction
                 ->where('user_id', $sender->id)
                 ->update(['last_read_at' => now()]);
 
-            DB::afterCommit(function () use ($message, $sender): void {
+            $dispatch = app(NotificationDispatchService::class);
+            $recipients = User::query()->whereKeyNot($sender->id)
+                ->where('status', UserStatus::InProgress)
+                ->whereIn('role', [UserRole::Student, UserRole::Coach])
+                ->whereIn('id', ChatMember::query()->where('chat_room_id', $room->id)->select('user_id'))
+                ->orderBy('id')->pluck('id')->all();
+            $request = $dispatch->record(NotificationType::ChatMessage, $message->id, context: [
+                'actor_name' => $sender->name ?? '利用者',
+                'recipient_ids' => $recipients,
+            ]);
+
+            DB::afterCommit(function () use ($message, $dispatch, $request): void {
                 try {
                     broadcast(new ChatMessageSent($message->load('sender')))->toOthers();
                 } finally {
-                    app(NotificationDeliveryService::class)->deliver(NotificationType::ChatMessage, $message->id, $sender->id);
+                    $dispatch->enqueue($request->id);
                 }
             });
 

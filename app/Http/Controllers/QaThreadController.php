@@ -86,7 +86,7 @@ class QaThreadController extends Controller
     /**
      * 質問スレッドの詳細画面を表示する。
      */
-    public function show(QaThread $thread, ShowAction $action, NotificationReadService $notificationRead): View
+    public function show(QaThread $thread, ShowAction $action, NotificationReadService $notificationRead): Response
     {
         // 公開停止中の資格は管理者以外に存在を知らせない
         if (
@@ -98,11 +98,10 @@ class QaThreadController extends Controller
 
         $this->authorize('view', $thread);
         $thread = $action($thread);
-        $notificationRead->markDisplayed(auth()->user(), NotificationType::QaReply, $thread->replies->modelKeys());
 
-        return view('qa-thread.show', [
-            'thread' => $thread,
-        ]);
+        return $notificationRead->renderWithDisplayed(
+            auth()->user(), NotificationType::QaReply, $thread->replies->modelKeys(), view('qa-thread.show', ['thread' => $thread]),
+        );
     }
 
     /**

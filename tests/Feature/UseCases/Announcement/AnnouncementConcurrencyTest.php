@@ -23,12 +23,16 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Tests\Feature\Queue\QueuedNotificationDeliveryTest;
+use Tests\Support\ClearsNotificationFixtures;
 use Tests\TestCase;
 use Throwable;
 
 final class AnnouncementConcurrencyTest extends TestCase
 {
-    use DatabaseMigrations;
+    use ClearsNotificationFixtures, DatabaseMigrations {
+        ClearsNotificationFixtures::afterRefreshingDatabase insteadof DatabaseMigrations;
+    }
 
     public function test_outer_commit_releases_rows_before_sending_and_rollback_never_sends(): void
     {
@@ -39,6 +43,7 @@ final class AnnouncementConcurrencyTest extends TestCase
         $sendAttempts = 0;
         $observation = null;
         $observationFailure = null;
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         Notification::shouldReceive('sendNow')->once()->andReturnUsing(function () use ($student, &$sendAttempts, &$observation, &$observationFailure): void {
             $sendAttempts++;
             try {
@@ -63,6 +68,7 @@ final class AnnouncementConcurrencyTest extends TestCase
             $this->assertSame(0, $sendAttempts);
             $this->assertDatabaseCount('announcements', 0);
             $this->assertDatabaseCount('notifications', 0);
+            $this->assertDatabaseCount('jobs', 0);
 
             DB::beginTransaction();
             $action($admin, $this->data());
@@ -70,6 +76,9 @@ final class AnnouncementConcurrencyTest extends TestCase
             $this->assertSame(0, $sendAttempts);
             DB::commit();
 
+            $this->assertDatabaseCount('jobs', 1);
+            $this->assertSame(0, $sendAttempts);
+            $this->runDelivery();
             $this->assertSame(1, $sendAttempts);
             $this->assertNull($observationFailure, $observationFailure?->getMessage() ?? '');
             $this->assertSame([
@@ -83,9 +92,10 @@ final class AnnouncementConcurrencyTest extends TestCase
         }
     }
 
-    public function test_same_token_and_read_all_wait_for_uncommitted_dispatch(): void
+    public function test_committed_token_is_replayed_and_read_all_waits_for_uncommitted_confirmation(): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         $admin = User::factory()->admin()->create();
         $student = User::factory()->student()->create();
         $action = app(StoreAction::class);
@@ -98,13 +108,12 @@ final class AnnouncementConcurrencyTest extends TestCase
             }
             $checked = true;
             $this->onPeer(function () use ($action, $admin, $student, $data): void {
-                foreach ([fn () => $action($admin, $data), fn () => app(MarkAllAsReadAction::class)($student)] as $attempt) {
-                    try {
-                        $attempt();
-                        $this->fail('The uncommitted dispatch should hold this lock.');
-                    } catch (QueryException $failure) {
-                        $this->assertEquals(1205, $failure->errorInfo[1]);
-                    }
+                $this->assertFalse($action($admin, $data)['created']);
+                try {
+                    app(MarkAllAsReadAction::class)($student);
+                    $this->fail('The uncommitted confirmation should hold the recipient lock.');
+                } catch (QueryException $failure) {
+                    $this->assertEquals(1205, $failure->errorInfo[1]);
                 }
             });
         });
@@ -112,6 +121,7 @@ final class AnnouncementConcurrencyTest extends TestCase
         try {
             app(MarkAllAsReadAction::class)($student);
             $action($admin, $data);
+            $this->runDelivery();
             $this->assertTrue($checked);
             $this->assertNull($student->notifications()->sole()->read_at);
             $this->onPeer(fn () => $action($admin, $data));
@@ -127,6 +137,7 @@ final class AnnouncementConcurrencyTest extends TestCase
     public function test_peer_changes_are_checked_before_target_rows_are_locked(): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         $admin = User::factory()->admin()->create();
         $certification = Certification::factory()->published()->create();
         $withdrawn = Enrollment::factory()->learning()->for($certification)->create();
@@ -154,6 +165,7 @@ final class AnnouncementConcurrencyTest extends TestCase
         try {
             $data = array_replace($this->data(), ['target_type' => 'certification', 'target_certification_id' => $certification->id]);
             app(StoreAction::class)($admin, $data);
+            $this->runDelivery();
             $this->assertSame($remaining->user_id, DB::table('notifications')->sole()->notifiable_id);
 
             try {
@@ -173,6 +185,7 @@ final class AnnouncementConcurrencyTest extends TestCase
     public function test_non_token_unique_violation_is_not_a_replay_even_if_a_peer_commits_the_token(string $table): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         $admin = User::factory()->admin()->create();
         $data = $this->data();
         $primaryName = DB::connection()->getName();
@@ -196,10 +209,18 @@ final class AnnouncementConcurrencyTest extends TestCase
         }
 
         // The peer claims the same token in the interval immediately after the failed transaction rolls back.
+        $accepted = $table === 'notifications' ? app(StoreAction::class)($admin, $data)['announcement'] : null;
         $winnerId = null;
-        Event::listen(TransactionRolledBack::class, function (TransactionRolledBack $event) use ($primaryName, $data, $admin, &$winnerId): void {
+        Event::listen(TransactionRolledBack::class, function (TransactionRolledBack $event) use ($primaryName, $data, $admin, $accepted, &$winnerId): void {
             if ($event->connection->getName() === $primaryName && $winnerId === null) {
-                $this->onPeer(function () use ($data, $admin, &$winnerId): void {
+                $this->onPeer(function () use ($data, $admin, $accepted, &$winnerId): void {
+                    if ($accepted !== null) {
+                        $replay = app(StoreAction::class)($admin, $data);
+                        $this->assertFalse($replay['created']);
+                        $winnerId = $replay['announcement']->id;
+
+                        return;
+                    }
                     $winnerId = Announcement::factory()->create([
                         'submission_token' => $data['submission_token'],
                         'created_by_user_id' => $admin->id,
@@ -211,7 +232,12 @@ final class AnnouncementConcurrencyTest extends TestCase
 
         try {
             try {
-                app(StoreAction::class)($admin, $data);
+                $action = app(StoreAction::class);
+                if ($accepted === null) {
+                    $action($admin, $data);
+                } else {
+                    $action->confirm($accepted->id);
+                }
                 $this->fail('A different unique constraint violation must not be reported as a replay.');
             } catch (UniqueConstraintViolationException $failure) {
                 $this->assertStringContainsString('insert into `'.$table.'`', $failure->getSql());
@@ -238,6 +264,7 @@ final class AnnouncementConcurrencyTest extends TestCase
     public function test_dispatch_waits_for_an_uncommitted_read_all(): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         $admin = User::factory()->admin()->create();
         $student = User::factory()->student()->create();
         $this->connectPeer();
@@ -247,25 +274,33 @@ final class AnnouncementConcurrencyTest extends TestCase
         $primary->statement('set session innodb_lock_wait_timeout = 1');
         $data = $this->data();
 
+        $action = app(StoreAction::class);
+        $announcement = $action($admin, $data)['announcement'];
         try {
             $peer->beginTransaction();
             $this->onPeer(fn () => app(MarkAllAsReadAction::class)($student));
             try {
-                app(StoreAction::class)($admin, $data);
+                $action->confirm($announcement->id);
                 $this->fail('Dispatch must wait until read-all releases the recipient lock.');
             } catch (QueryException $failure) {
                 $this->assertEquals(1205, $failure->errorInfo[1]);
             }
-            $this->assertDatabaseCount('announcements', 0);
+            $this->assertNull($announcement->fresh()->dispatched_at);
             Notification::assertNothingSent();
             $peer->commit();
-            app(StoreAction::class)($admin, $data);
+            $action->confirm($announcement->id);
             $this->assertNull($student->notifications()->sole()->read_at);
         } finally {
             $peer->rollBack(0);
             DB::purge('announcement_peer');
             $primary->statement('set session innodb_lock_wait_timeout = '.$timeout);
         }
+    }
+
+    private function runDelivery(): void
+    {
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('announcement-fanout'));
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('announcement-mail'));
     }
 
     private function connectPeer(): void

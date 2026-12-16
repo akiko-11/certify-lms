@@ -6,296 +6,343 @@ namespace App\Services;
 
 use App\Enums\MeetingStatus;
 use App\Enums\NotificationType;
-use App\Enums\UserRole;
 use App\Enums\UserStatus;
+use App\Models\Announcement;
 use App\Models\ChatMessage;
 use App\Models\Meeting;
+use App\Models\NotificationDispatch;
 use App\Models\QaReply;
 use App\Models\User;
-use Illuminate\Contracts\Mail\Factory as MailFactory;
+use App\Notifications\BusinessNotificationMail;
+use Closure;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
-use Illuminate\Mail\Mailer;
-use Illuminate\Mail\Markdown;
-use Illuminate\Mail\SentMessage;
-use Illuminate\Notifications\Channels\MailChannel;
+use Illuminate\Queue\TimeoutExceededException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
-use InvalidArgumentException;
 use RuntimeException;
-use Symfony\Component\Mailer\Envelope;
-use Symfony\Component\Mailer\SentMessage as TransportReceipt;
-use Symfony\Component\Mailer\Transport\TransportInterface;
-use Symfony\Component\Mime\RawMessage;
 use Throwable;
 
 final class NotificationDeliveryService
 {
-    public function __construct(private readonly NotificationVisibility $visibility) {}
+    public function __construct(
+        private readonly NotificationVisibility $visibility,
+        private readonly NotificationMailTransport $transport,
+    ) {}
 
-    public function afterCommit(NotificationType $type, string $sourceId, string $actorId): void
-    {
-        DB::afterCommit(fn () => $this->deliver($type, $sourceId, $actorId));
-    }
-
-    public function deliver(NotificationType $type, string $sourceId, string $actorId): void
-    {
-        try {
-            $source = match ($type) {
-                NotificationType::ChatMessage => ChatMessage::query()->find($sourceId),
-                NotificationType::MeetingReserved, NotificationType::MeetingCanceled => Meeting::query()->find($sourceId),
-                NotificationType::QaReply => QaReply::query()->with('thread')->find($sourceId),
-                NotificationType::AdminAnnouncement => throw new InvalidArgumentException('Announcements must use their own dispatch action.'),
-                NotificationType::MeetingReminderEve, NotificationType::MeetingReminderOneHourBefore => throw new InvalidArgumentException('Reminders must use the meeting reminder dispatch.'),
-            };
-
-            if ($source === null) {
-                return;
-            }
-
-            $actorName = User::withTrashed()->find($actorId)?->name ?? '利用者';
-            $event = new NotificationEvent($type, $source, $actorName);
-            $recipients = User::query()->whereKeyNot($actorId)->where('status', UserStatus::InProgress->value)
-                ->whereIn('role', [UserRole::Student->value, UserRole::Coach->value]);
-
-            match ($type) {
-                NotificationType::ChatMessage => $recipients->whereIn('id', DB::table('chat_members')
-                    ->select('user_id')->where('chat_room_id', $source->chat_room_id)),
-                NotificationType::MeetingReserved => $recipients->whereKey($source->coach_id),
-                NotificationType::MeetingCanceled => $recipients->whereKey([$source->student_id, $source->coach_id]),
-                NotificationType::QaReply => $recipients->whereKey($source->thread->user_id),
-                NotificationType::AdminAnnouncement => throw new InvalidArgumentException('Announcements must use their own dispatch action.'),
-                NotificationType::MeetingReminderEve, NotificationType::MeetingReminderOneHourBefore => throw new InvalidArgumentException('Reminders must use the meeting reminder dispatch.'),
-            };
-
-            $recipients->select('id')->eachById(fn (User $recipient) => $this->deliverTo($event, $recipient->id));
-        } catch (Throwable $failure) {
-            $this->logFailure($type, $sourceId, null, 'recipients', $failure);
-        }
-    }
-
-    public function deliverMeetingReminder(NotificationEvent $event): void
-    {
-        if (! $event->type->isMeetingReminder() || ! $event->source instanceof Meeting) {
-            throw new InvalidArgumentException('A meeting reminder event is required.');
+    /** Returns true when the mail must be reported as an unknown delivery. */
+    public function deliver(
+        NotificationDispatch $request,
+        string $recipientId,
+        string $owner,
+        ?string $notificationId = null,
+        ?Carbon $leaseExpiresAt = null,
+    ): bool {
+        $type = $request->type;
+        $source = match ($type) {
+            NotificationType::ChatMessage => ChatMessage::query()->find($request->source_id),
+            NotificationType::QaReply => QaReply::query()->find($request->source_id),
+            NotificationType::AdminAnnouncement => Announcement::query()->find($request->source_id),
+            default => Meeting::query()->find($request->source_id),
+        };
+        $claim = $this->claim($request, $recipientId);
+        if ($source === null) {
+            return $this->existingMailIsUnknown($claim);
         }
 
-        $meeting = $event->source;
-        foreach (array_unique([$meeting->student_id, $meeting->coach_id]) as $recipientId) {
+        $announcement = $source instanceof Announcement;
+        if ($announcement && ! DB::table('notifications')->where([
+            'id' => $notificationId,
+            'notifiable_type' => (new User)->getMorphClass(),
+            'notifiable_id' => $recipientId,
+            'type' => $type->value,
+            'source_id' => $source->id,
+        ])->exists()) {
+            return $this->existingMailIsUnknown($claim);
+        }
+
+        $getRecipient = fn () => $this->eligibleRecipient($request, $recipientId, $source);
+        $event = $announcement ? null : new NotificationEvent(
+            $type,
+            $source,
+            $request->context['actor_name'] ?? '利用者',
+            $request->context['certification_name'] ?? null,
+        );
+
+        $databaseFailure = null;
+        if ($event !== null) {
             try {
-                DB::transaction(function () use ($meeting, $event, $recipientId): void {
-                    $recipient = $this->lockReminderRecipient($meeting, $recipientId);
+                DB::transaction(function () use ($getRecipient, $event): void {
+                    $recipient = $getRecipient();
                     if ($recipient !== null) {
-                        $recipient->notifications()->create($event->attributes() + ['id' => (string) Str::uuid()]);
+                        $readAt = $this->displayedAt($recipient, $event);
+                        $recipient->notifications()->create($event->attributes() + ['id' => (string) Str::uuid(), 'read_at' => $readAt]);
                     }
                 });
             } catch (Throwable $failure) {
-                if (! $this->isDeliveryDuplicate($failure, 'notifications', 'notifications_recipient_event_unique')) {
-                    $this->logFailure($event->type, $meeting->id, $recipientId, 'database', $failure);
+                if (! $this->duplicateNotification($failure)) {
+                    $databaseFailure = $failure;
+                    $this->logFailure($request, $recipientId, 'database', $failure);
                 }
             }
-
-            $this->deliverReminderMail($meeting, $event, $recipientId);
         }
+
+        $createMail = fn () => $event?->mail() ?? new BusinessNotificationMail(
+            $source->title,
+            $source->summary(),
+            NotificationMailUrl::to('notifications.show', $notificationId),
+            null,
+        );
+        $unknown = $this->deliverMail(
+            $request,
+            $recipientId,
+            $owner,
+            $leaseExpiresAt ?? now()->addSeconds(config('queue.connections.database.retry_after')),
+            $claim,
+            $getRecipient,
+            $createMail,
+        );
+        if ($databaseFailure !== null) {
+            throw $databaseFailure;
+        }
+
+        return $unknown;
     }
 
-    private function deliverReminderMail(Meeting $meeting, NotificationEvent $event, string $recipientId): void
+    private function displayedAt(User $recipient, NotificationEvent $event): ?string
     {
-        try {
-            $claim = DB::transaction(function () use ($meeting, $event, $recipientId): ?array {
-                $recipient = $this->lockReminderRecipient($meeting, $recipientId);
-                if ($recipient === null) {
-                    return null;
-                }
-
-                $claim = $this->mailClaim($recipient, $event);
-                DB::table('notification_mail_claims')->insert($claim);
-
-                return $claim;
-            });
-        } catch (Throwable $failure) {
-            if (! $this->isDeliveryDuplicate($failure, 'notification_mail_claims', 'PRIMARY')) {
-                $this->logFailure($event->type, $meeting->id, $recipientId, 'mail_claim', $failure);
-            }
-
-            return;
-        }
-
-        if ($claim === null) {
-            return;
-        }
-
-        try {
-            $mail = $event->mail();
-            $mail->id = (string) Str::uuid();
-            $recipient = DB::transaction(fn () => $this->lockReminderRecipient($meeting, $recipientId));
-            if ($recipient === null) {
-                $this->releaseReminderMailClaim($event, $recipientId, $claim);
-
-                return;
-            }
-            if (! $recipient->routeNotificationFor('mail', $mail)) {
-                throw new RuntimeException('No mail destination is available.');
-            }
-        } catch (Throwable $failure) {
-            $this->logFailure($event->type, $meeting->id, $recipientId, 'mail_prepare', $failure);
-            $this->releaseReminderMailClaim($event, $recipientId, $claim);
-
-            return;
-        }
-
-        $transport = null;
-        try {
-            // Isolate the transport marker to this reminder without changing the shared mailer or its listeners.
-            $mailer = clone app(MailFactory::class)->mailer();
-            $transport = new class($mailer->getSymfonyTransport()) implements TransportInterface
-            {
-                public bool $entered = false;
-
-                public function __construct(private readonly TransportInterface $delegate) {}
-
-                public function send(RawMessage $message, ?Envelope $envelope = null): ?TransportReceipt
-                {
-                    $this->entered = true;
-
-                    return $this->delegate->send($message, $envelope);
-                }
-
-                public function __toString(): string
-                {
-                    return (string) $this->delegate;
-                }
-            };
-            $mailer->setSymfonyTransport($transport);
-            $factory = new class($mailer) implements MailFactory
-            {
-                public function __construct(private readonly Mailer $mailer) {}
-
-                public function mailer($name = null): Mailer
-                {
-                    return $this->mailer;
-                }
-            };
-            $channel = new MailChannel($factory, app(Markdown::class));
-            if (! $channel->send($recipient, $mail) instanceof SentMessage) {
-                throw new RuntimeException('The mail transport did not return a receipt.');
-            }
-        } catch (Throwable $failure) {
-            // An exception or null after handing off the message does not prove that it was unsent.
-            $enteredTransport = $transport?->entered ?? false;
-            $this->logFailure($event->type, $meeting->id, $recipientId, $enteredTransport ? 'mail' : 'mail_prepare', $failure);
-            if (! $enteredTransport) {
-                $this->releaseReminderMailClaim($event, $recipientId, $claim);
-            }
-        }
-    }
-
-    private function lockReminderRecipient(Meeting $candidate, string $recipientId): ?User
-    {
-        // Block meeting changes without conflicting with the shared meeting reads in read-all.
-        $meeting = Meeting::query()->sharedLock()->find($candidate->id);
-        if ($meeting === null || $meeting->status !== MeetingStatus::Reserved
-            || ! $meeting->scheduled_at->equalTo($candidate->scheduled_at)
-            || $meeting->enrollment_id !== $candidate->enrollment_id) {
+        if (! in_array($event->type, [NotificationType::ChatMessage, NotificationType::QaReply], true)) {
             return null;
+        }
+
+        return DB::table('notification_views')->where([
+            'user_id' => $recipient->id, 'type' => $event->type->value, 'source_id' => $event->source->id,
+        ])->lockForUpdate()->first()?->read_at;
+    }
+
+    private function expiredReminder(NotificationDispatch $request): bool
+    {
+        if (! $request->type->isMeetingReminder()) {
+            return false;
+        }
+
+        $now = now('Asia/Tokyo');
+        $scheduled = Carbon::parse($request->context['scheduled_at'], 'Asia/Tokyo');
+
+        return $scheduled->lessThanOrEqualTo($now)
+            || ($request->type === NotificationType::MeetingReminderEve && $scheduled->isSameDay($now));
+    }
+
+    private function eligibleRecipient(NotificationDispatch $request, string $recipientId, Announcement|ChatMessage|Meeting|QaReply $source): ?User
+    {
+        $type = $request->type;
+        if ($type->isMeetingReminder()) {
+            $meeting = Meeting::query()->sharedLock()->find($source->id);
+            if ($meeting === null || $meeting->status !== MeetingStatus::Reserved
+                || $meeting->scheduled_at->toDateTimeString() !== $request->context['scheduled_at']
+                || $meeting->enrollment_id !== $request->context['enrollment_id']) {
+                return null;
+            }
         }
 
         $recipient = User::query()->lockForUpdate()->find($recipientId);
-        if ($recipient === null || $recipient->status !== UserStatus::InProgress
-            || ! in_array($recipient->role, [UserRole::Student, UserRole::Coach], true)
-            || ! $recipient->can('view', $meeting)
-            || $meeting->scheduled_at->lessThanOrEqualTo(now('Asia/Tokyo'))) {
+        if ($type === NotificationType::AdminAnnouncement) {
+            return $recipient !== null && $recipient->status !== UserStatus::Withdrawn ? $recipient : null;
+        }
+
+        if ($this->expiredReminder($request)) {
             return null;
         }
 
-        return $recipient;
+        return $recipient?->status === UserStatus::InProgress
+            && $this->visibility->canViewSource($recipient, $type, $source->id) ? $recipient : null;
     }
 
-    private function releaseReminderMailClaim(NotificationEvent $event, string $recipientId, array $claim): void
-    {
+    private function deliverMail(
+        NotificationDispatch $request,
+        string $recipientId,
+        string $owner,
+        Carbon $leaseExpiresAt,
+        Builder $claim,
+        Closure $getRecipient,
+        Closure $createMail,
+    ): bool {
+        $attempt = (string) Str::uuid();
         try {
-            // Only the successful inserter releases its claim. Claims are never expired or reassigned.
-            DB::table('notification_mail_claims')->where($claim)->delete();
-        } catch (Throwable $failure) {
-            $this->logFailure($event->type, $event->source->id, $recipientId, 'mail_claim_release', $failure);
-        }
-    }
-
-    private function isDeliveryDuplicate(Throwable $failure, string $table, string $index): bool
-    {
-        $keyPattern = "/ for key '(?:".preg_quote($table, '/').'\\.)?'.preg_quote($index, '/')."'\\z/";
-
-        return $failure instanceof UniqueConstraintViolationException
-            && str_starts_with($failure->getSql(), 'insert into `'.$table.'` ')
-            && (int) ($failure->errorInfo[1] ?? 0) === 1062
-            && preg_match($keyPattern, $failure->errorInfo[2] ?? '') === 1;
-    }
-
-    private function deliverTo(NotificationEvent $event, string $recipientId): void
-    {
-        try {
-            DB::transaction(function () use ($recipientId, $event): void {
-                // Use the same recipient lock as read-all. Never hold it across SMTP.
-                $recipient = User::query()->lockForUpdate()->find($recipientId);
-                if ($this->eligible($recipient, $event)) {
-                    $recipient->notifications()->create($event->attributes() + ['id' => (string) Str::uuid()]);
+            [$recipient, $unknown] = DB::transaction(function () use ($request, $recipientId, $claim, $getRecipient, $owner, $attempt, $leaseExpiresAt): array {
+                // Match registration and read-all's recipient locks before touching the claim.
+                $recipient = $getRecipient();
+                if ($this->existingMailIsUnknown($claim)) {
+                    return [null, true];
                 }
+                if ($recipient === null) {
+                    return [null, false];
+                }
+
+                $current = (clone $claim)->lockForUpdate()->first();
+                if ($current?->status === 'unknown') {
+                    return [null, true];
+                }
+                if ($current !== null && $current->status !== 'retryable'
+                    && ! ($current->status === 'preparing' && $this->expired($current->lease_expires_at))) {
+                    if (Str::before($current->owner ?? '', ':') === Str::before($owner, ':') && in_array($current->status, ['preparing', 'sending'], true)) {
+                        throw new RuntimeException('The previous attempt still owns the notification mail.');
+                    }
+
+                    return [null, false];
+                }
+
+                $attributes = [
+                    'status' => 'preparing',
+                    'owner' => $owner,
+                    'attempt_token' => $attempt,
+                    'lease_expires_at' => $leaseExpiresAt,
+                    'state_changed_at' => now(),
+                ];
+                if ($current === null) {
+                    DB::table('notification_mail_claims')->insert($this->claimKey($request, $recipientId) + $attributes + ['created_at' => now()]);
+                } else {
+                    (clone $claim)->update($attributes);
+                }
+
+                return [$recipient, false];
             });
-        } catch (UniqueConstraintViolationException) {
-            // This recipient already has the in-app notification. The mail claim is independent.
         } catch (Throwable $failure) {
-            $this->logFailure($event->type, $event->source->id, $recipientId, 'database', $failure);
+            $this->logFailure($request, $recipientId, 'mail_claim', $failure);
+
+            throw $failure;
+        }
+        if ($recipient === null) {
+            return $unknown;
         }
 
+        $owned = (clone $claim)->where('attempt_token', $attempt);
+        $markedSending = false;
+        $entered = false;
+        $skipped = false;
         try {
-            $recipient = User::query()->find($recipientId);
-            if (! $this->eligible($recipient, $event)) {
-                return;
+            $mail = $createMail();
+            $mail->id = (string) Str::uuid();
+            $sent = $this->transport->send($recipient, $mail, function () use ($request, $owned, $getRecipient, &$markedSending, &$entered, &$skipped): bool {
+                $markedSending = DB::transaction(function () use ($owned, $getRecipient): bool {
+                    if ($getRecipient() === null) {
+                        (clone $owned)->where('status', 'preparing')->delete();
+
+                        return false;
+                    }
+
+                    return (clone $owned)->where('status', 'preparing')->update([
+                        'status' => 'sending', 'state_changed_at' => now(),
+                    ]) === 1;
+                });
+                if ($markedSending && $this->expiredReminder($request)) {
+                    (clone $owned)->where('status', 'sending')->delete();
+                    $markedSending = false;
+                }
+
+                $entered = $markedSending;
+                $skipped = ! $entered;
+
+                return $entered;
+            });
+            if ($skipped) {
+                return false;
+            }
+            if (! $sent) {
+                throw new RuntimeException('The mail transport did not return a receipt.');
             }
 
-            try {
-                DB::table('notification_mail_claims')->insert($this->mailClaim($recipient, $event));
-            } catch (UniqueConstraintViolationException) {
-                return;
+            if (! $this->setMailState($owned, 'sending', 'sent')) {
+                throw new RuntimeException('The mail receipt could not be recorded.');
             }
+
+            return false;
         } catch (Throwable $failure) {
-            $this->logFailure($event->type, $event->source->id, $recipientId, 'mail_claim', $failure);
+            $temporaryRejection = $failure instanceof NotificationSmtpTemporaryRejection;
+            $unknown = $entered && ! $temporaryRejection;
+            $this->logFailure($request, $recipientId, $temporaryRejection ? 'smtp_rejected' : ($entered ? 'mail' : 'mail_prepare'), $failure);
+            try {
+                $this->setMailState($owned, $markedSending ? 'sending' : 'preparing', $unknown ? 'unknown' : 'retryable');
+            } catch (Throwable $stateFailure) {
+                $this->logFailure($request, $recipientId, 'mail_claim_update', $stateFailure);
+
+                throw $stateFailure;
+            }
+            if ($unknown) {
+                return true;
+            }
+
+            throw new RuntimeException(match (true) {
+                $temporaryRejection => 'Notification mail was temporarily rejected before acceptance.',
+                $failure->getMessage() === 'Unsupported notification mail transport.' => 'Unsupported notification mail transport.',
+                default => 'Notification mail failed before transport.',
+            });
+        }
+    }
+
+    public function closeAbandonedMail(NotificationDispatch $request, string $recipientId, string $owner, ?Throwable $failure): void
+    {
+        $claim = $this->claim($request, $recipientId)->where('owner', $owner);
+        if ($failure instanceof TimeoutExceededException) {
+            $this->setMailState($claim, 'sending', 'unknown');
 
             return;
         }
 
-        try {
-            $recipient = User::query()->find($recipientId);
-            if ($this->eligible($recipient, $event)) {
-                Notification::sendNow($recipient, $event->mail());
-            }
-        } catch (Throwable $failure) {
-            $this->logFailure($event->type, $event->source->id, $recipientId, 'mail', $failure);
-        }
+        $this->existingMailIsUnknown($this->claim($request, $recipientId));
     }
 
-    private function mailClaim(User $recipient, NotificationEvent $event): array
+    private function existingMailIsUnknown(Builder $claim): bool
+    {
+        $current = (clone $claim)->first();
+        if ($current?->status === 'sending' && $this->expired($current->lease_expires_at)) {
+            // The old attempt can no longer prove what happened. Keep its claim permanently.
+            return $this->setMailState((clone $claim)->where('attempt_token', $current->attempt_token), 'sending', 'unknown')
+                || (clone $claim)->lockForUpdate()->value('status') === 'unknown';
+        }
+
+        return $current?->status === 'unknown';
+    }
+
+    private function expired(?string $time): bool
+    {
+        return $time !== null && Carbon::parse($time)->lessThanOrEqualTo(now());
+    }
+
+    private function setMailState(Builder $claim, string $from, string $to): bool
+    {
+        return (clone $claim)->where('status', $from)->update(['status' => $to, 'state_changed_at' => now()]) === 1;
+    }
+
+    private function claim(NotificationDispatch $request, string $recipientId): Builder
+    {
+        return DB::table('notification_mail_claims')->where($this->claimKey($request, $recipientId));
+    }
+
+    private function claimKey(NotificationDispatch $request, string $recipientId): array
     {
         return [
-            'notifiable_type' => $recipient->getMorphClass(),
-            'notifiable_id' => $recipient->id,
-            'type' => $event->type->value,
-            'source_id' => $event->source->id,
-            'created_at' => now(),
+            'notifiable_type' => (new User)->getMorphClass(),
+            'notifiable_id' => $recipientId,
+            'type' => $request->type->value,
+            'source_id' => $request->source_id,
         ];
     }
 
-    private function eligible(?User $recipient, NotificationEvent $event): bool
+    private function duplicateNotification(Throwable $failure): bool
     {
-        return $recipient !== null && $recipient->status === UserStatus::InProgress
-            && $this->visibility->canViewSource($recipient, $event->type, $event->source->id);
+        return $failure instanceof UniqueConstraintViolationException
+            && str_starts_with($failure->getSql(), 'insert into `notifications` ')
+            && (int) ($failure->errorInfo[1] ?? 0) === 1062
+            && preg_match("/ for key '(?:notifications\\.)?notifications_recipient_event_unique'\\z/", $failure->errorInfo[2] ?? '') === 1;
     }
 
-    private function logFailure(NotificationType $type, string $sourceId, ?string $recipientId, string $stage, Throwable $failure): void
+    private function logFailure(NotificationDispatch $request, string $recipientId, string $stage, Throwable $failure): void
     {
         NotificationFailureLog::warning('Business notification failed', $failure, [
-            'type' => $type->value,
-            'source_id' => $sourceId,
+            'type' => $request->type->value,
+            'source_id' => $request->source_id,
             'recipient_id' => $recipientId,
             'stage' => $stage,
         ]);

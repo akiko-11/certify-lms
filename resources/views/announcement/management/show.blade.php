@@ -34,7 +34,7 @@
                 </div>
                 <div>
                     <p class="text-xs uppercase tracking-wider text-ink-500">配信件数</p>
-                    <p class="mt-1 text-2xl font-display font-bold text-ink-900 tnum">{{ $announcement->dispatched_count }} 件</p>
+                    <p class="mt-1 text-2xl font-display font-bold text-ink-900 tnum">{{ $announcement->dispatched_at ? $announcement->dispatched_count . ' 件' : '—' }}</p>
                 </div>
                 <div>
                     <p class="text-xs uppercase tracking-wider text-ink-500">配信日時</p>
@@ -45,6 +45,12 @@
                     <p class="mt-1 text-sm text-ink-900">{{ $announcement->created_by_name ?? '—' }}</p>
                 </div>
             </div>
+
+            @if ($announcement->dispatch_failed_at)
+                <p class="mt-4 text-sm text-ink-700">{{ $announcement->dispatched_at ? '画面内通知は確定済みです。メール配信の準備に失敗しました。' : '配信は受付済みです。配信対象の確定に失敗しました。' }}</p>
+            @elseif (! $announcement->dispatched_at)
+                <p class="mt-4 text-sm text-ink-700">配信受付済み・配信対象未確定</p>
+            @endif
 
             <hr class="my-4 border-subtle">
 
