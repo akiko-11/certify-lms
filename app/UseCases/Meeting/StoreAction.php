@@ -15,7 +15,7 @@ use App\Models\User;
 use App\Services\CoachMeetingLoadService;
 use App\Services\MeetingAvailabilityService;
 use App\Services\MeetingQuotaService;
-use App\Services\NotificationDeliveryService;
+use App\Services\NotificationDispatchService;
 use App\UseCases\MeetingQuota\ConsumeQuotaAction;
 use Carbon\Carbon;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -84,10 +84,11 @@ final class StoreAction
                 'meeting_quota_transaction_id' => $transaction->id,
             ]);
 
-            app(NotificationDeliveryService::class)->afterCommit(
+            app(NotificationDispatchService::class)->afterCommit(
                 NotificationType::MeetingReserved,
                 $meeting->id,
-                $student->id,
+                $coach->id,
+                ['actor_name' => $student->name ?? '利用者'],
             );
 
             return $meeting->fresh();

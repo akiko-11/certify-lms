@@ -143,3 +143,66 @@ sail bin pint --test     # 整形漏れの確認（CI 相当のチェック）
 - `PUSHER_*` — チャットのリアルタイム配信に使用します。有効にする場合は Pusher のキーを取得して設定し、`BROADCAST_DRIVER=pusher` に変更してください。未設定（既定の `BROADCAST_DRIVER=log`）でもメッセージの送受信自体は動作し、相手画面へのリアルタイム反映のみ行われません
 
 新しい環境変数やセットアップ手順を追加した場合は、`.env.example` と本 README に追記し、チームの誰でも環境を再現できる状態を保ってください。
+
+## 通知キューの起動と障害対応
+
+対象はチャット、Q&A 返信、面談予約・キャンセル・リマインダー、管理者お知らせです。
+この6経路は DB キューを明示して使います。アプリ全体の `QUEUE_CONNECTION` は `sync` のままです。
+Scheduler の起動は既存どおり維持してください。
+
+既存 Sail で Migration を適用した環境では、別端末で次の Worker を起動します。
+
+```bash
+sail artisan queue:work database --queue=meeting-reminders,notifications --tries=4 --timeout=60
+sail artisan queue:work database --queue=announcement-fanout,announcement-mail --tries=4 --timeout=120
+```
+
+通常通知とリマインダーをお知らせとは別の Worker で処理します。本番では新規 Migration を
+適用し、新コードの Worker をプロセス管理下で起動してから発火元を切り替えます。
+PHP CLI の `pcntl` を有効にし、停止猶予は親 Job の上限120秒より長く設定してください。
+前景 Worker の停止は Ctrl-C、本番はプロセス管理から停止します。デプロイ時は
+`php artisan queue:restart` で処理中の Job の完了後に終了させ、プロセス管理側で再起動します。
+このシグナルを読む Worker と再起動コマンドは同じキャッシュを使います。
+
+- 自動試行は初回を含め4回です。再試行可能な障害には10秒、30秒、60秒の待機が入ります。
+- `sail artisan queue:failed` で失敗ジョブのキューと UUID を確認し、原因解消後に
+  `sail artisan queue:retry <UUID>` で個別に再投入します。成功済みチャネルは再送しません。
+- 送達不明のメールは `notification_mail_claims` と失敗一覧に記録します。
+  `queue:retry` で送信権は解除されません。必要な場合は輸送側の受理記録と照合してください。
+- 業務 COMMIT 後の初期投入失敗は `failed_jobs` に現れません。ログにある配信依頼 ID を使って
+  `sail artisan notifications:enqueue-pending --id=<ID>`、または未投入分を
+  `sail artisan notifications:enqueue-pending --limit=100` で回収します。
+  チャット展開Jobと失敗記録が失われた場合は、配信依頼IDを指定する `--id` で未完了の展開を再投入できます。
+- お知らせの画面内通知は展開の対象記録を兼ねます。親 Job と個別メール Job が完了するまで、
+  運用操作で当該通知を削除しないでください。件数・確定時刻は画面内通知の登録結果です。
+
+対象通知の Worker は、既定 mailer が直接 SMTP の環境およびテスト用の
+`array` に対応します。本番では `MAIL_MAILER=smtp` と既存の SMTP 接続設定を
+使用してください。`failover` や `roundrobin` などの複合輸送が選ばれている場合は、
+通知 Worker が送信前に失敗を記録します。認証メールの輸送設定には影響しません。
+
+### 通知 Migration のロールバック
+
+1. HTTP と Scheduler からの新規配信の発火を停止します。
+2. 未投入依頼を確認し、旧スキーマに戻す前に回収します。
+3. DB キューの残件を処理します。
+4. 失敗 Job と送達不明の状態を輸送側の結果と照合します。
+5. 配信依頼、通知履歴、送信状態、必要な失敗記録を退避し、未解決事項を確認します。
+6. Worker を停止します。
+7. 再度、未処理 Job、未投入依頼、未完了のお知らせ、失敗 Job、未解決の送信状態がないことを確認します。
+8. 適用履歴を確認し、通知 Migration を新しい順にロールバックします。個別の Migration でも同じ残件チェックが動作します。
+
+リマインダーの依頼保存失敗でコマンドが非ゼロ終了した場合は、障害解消後、
+対象窓内に `sail artisan notifications:send-meeting-reminders --window=eve`
+または `--window=one_hour_before` を付けて再実行します。前日分は再実行した時点の翌日
+（JST 00:00以上、翌々日00:00未満）に始まる面談が対象です。1時間前分は各面談の開始65分前から
+55分前まで（両端を含む）に再実行できます。対象窓を過ぎた面談は
+既存の抽出条件から外れるため、ログと履歴を照合して運用で対応します。
+
+キュー投入済みのリマインダーは、前日分も1時間前分も、面談開始前まで配信します。
+面談開始時刻ちょうど以降は配信しません。期限は DB 更新の COMMIT 後、
+輸送への引き渡し直前にも確認します。
+確認と外部輸送の受理を同一の操作にすることはできません。
+
+チャット・Q&Aの既読記録は、サーバーで対象画面の描画が成功した時点で確定します。
+ブラウザへの到達や利用者が実際に読んだ時刻は計測しません。

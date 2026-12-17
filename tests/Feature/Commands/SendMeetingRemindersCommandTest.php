@@ -14,6 +14,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
+use Tests\Feature\Queue\QueuedNotificationDeliveryTest;
 use Tests\TestCase;
 
 final class SendMeetingRemindersCommandTest extends TestCase
@@ -31,6 +32,7 @@ final class SendMeetingRemindersCommandTest extends TestCase
         $later = Meeting::factory()->create(['scheduled_at' => '2027-01-02 00:00:00']);
 
         $this->artisan(self::COMMAND, ['--window' => 'eve'])->assertSuccessful();
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('meeting-reminders'));
 
         $this->assertSame(2, DB::table('notifications')->where('source_id', $first->id)->count());
         $this->assertSame(2, DB::table('notifications')->where('source_id', $last->id)->count());
@@ -56,6 +58,7 @@ final class SendMeetingRemindersCommandTest extends TestCase
         }
 
         $this->artisan(self::COMMAND, ['--window' => 'one_hour_before'])->assertSuccessful();
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('meeting-reminders'));
         foreach ($meetings as [$meeting, $eligible]) {
             $this->assertSame($eligible ? 2 : 0, DB::table('notifications')->where('source_id', $meeting->id)->count());
         }
@@ -64,6 +67,7 @@ final class SendMeetingRemindersCommandTest extends TestCase
         $overlap = $meetings[5][0];
         $this->travelTo($start->copy()->addMinutes(5));
         $this->artisan(self::COMMAND, ['--window' => 'one_hour_before'])->assertSuccessful();
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('meeting-reminders'));
         $this->assertSame(2, DB::table('notifications')->where('source_id', $overlap->id)->count());
         $this->assertSame(2, DB::table('notification_mail_claims')->where('source_id', $overlap->id)->count());
         $this->assertCount(10, Mail::getSymfonyTransport()->messages());
@@ -84,6 +88,7 @@ final class SendMeetingRemindersCommandTest extends TestCase
         }
 
         $this->artisan(self::COMMAND, ['--window' => 'eve'])->assertSuccessful();
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('meeting-reminders'));
         $this->assertTrue($searched);
         $this->assertDatabaseCount('notifications', 0);
         $this->assertCount(0, Mail::getSymfonyTransport()->messages());
@@ -130,15 +135,15 @@ final class SendMeetingRemindersCommandTest extends TestCase
 
         $drop = $meetings->take(100)->pluck('id')->all();
         $changed = false;
-        DB::listen(function (QueryExecuted $query) use ($drop, $tomorrow, &$changed): void {
+        DB::listen(function (QueryExecuted $query) use ($drop, &$changed): void {
             if (! $changed && str_contains($query->sql, 'from `meetings`') && str_contains($query->sql, 'limit 100')) {
                 $changed = true;
                 Meeting::query()->whereKey($drop)->update(['status' => MeetingStatus::Canceled]);
-                $this->travelTo($tomorrow);
             }
         });
 
         $this->artisan(self::COMMAND, ['--window' => 'eve'])->assertSuccessful();
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('meeting-reminders'));
 
         $this->assertTrue($changed);
         $this->assertSame(2, DB::table('notifications')->where('source_id', $meetings->last()->id)->count());

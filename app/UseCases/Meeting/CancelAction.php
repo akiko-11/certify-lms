@@ -10,7 +10,7 @@ use App\Exceptions\Mentoring\MeetingAlreadyStartedException;
 use App\Exceptions\Mentoring\MeetingStatusTransitionException;
 use App\Models\Meeting;
 use App\Models\User;
-use App\Services\NotificationDeliveryService;
+use App\Services\NotificationDispatchService;
 use App\UseCases\MeetingQuota\RefundQuotaAction;
 use Illuminate\Support\Facades\DB;
 
@@ -44,11 +44,14 @@ final class CancelAction
             // 消費済みの面談回数を受講生に返却
             ($this->refundAction)($locked->student, $locked->id);
 
-            app(NotificationDeliveryService::class)->afterCommit(
-                NotificationType::MeetingCanceled,
-                $locked->id,
-                $actor->id,
-            );
+            foreach (array_diff(array_unique([$locked->student_id, $locked->coach_id]), [$actor->id]) as $recipientId) {
+                app(NotificationDispatchService::class)->afterCommit(
+                    NotificationType::MeetingCanceled,
+                    $locked->id,
+                    $recipientId,
+                    ['actor_name' => $actor->name ?? '利用者'],
+                );
+            }
         });
     }
 }

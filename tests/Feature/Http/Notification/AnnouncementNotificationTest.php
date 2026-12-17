@@ -14,6 +14,7 @@ use Illuminate\Notifications\Channels\MailChannel;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
+use Tests\Feature\Queue\QueuedNotificationDeliveryTest;
 use Tests\Support\CreatesBusinessNotifications;
 use Tests\TestCase;
 
@@ -140,5 +141,8 @@ final class AnnouncementNotificationTest extends TestCase
             'target_type' => 'all_students',
             'submission_token' => $uuid.':'.hash_hmac('sha256', $uuid.':'.$admin->id, config('app.key')),
         ], $overrides))->assertSessionHas('success');
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('announcement-fanout'));
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('announcement-mail'));
     }
 }

@@ -168,6 +168,7 @@ final class NotificationReadSyncTest extends TestCase
         $this->actingAs($user)->get(route('chat.show', $room))->assertOk()
             ->assertViewHas('messages', fn ($messages) => ! $messages->contains('body', '未表示の投稿'));
         $this->assertNotNull($notification->fresh()->read_at);
+        $this->assertDatabaseHas('notification_views', ['source_id' => $first->id, 'user_id' => $user->id]);
         $this->assertNotNull($late);
         $this->assertNull($late->fresh()->read_at);
         $marker = $member->fresh()->last_read_at;
@@ -189,6 +190,29 @@ final class NotificationReadSyncTest extends TestCase
         $this->actingAs($student)->get(route('qa-board.show', $thread))->assertOk();
         $this->assertNotNull($notice->fresh()->read_at);
         $this->assertNull($outside->fresh()->read_at);
+        $this->assertDatabaseHas('notification_views', ['source_id' => $reply->id, 'user_id' => $student->id]);
+    }
+
+    public function test_chat_render_failure_does_not_persist_receipt(): void
+    {
+        $user = User::factory()->student()->create();
+        $room = ChatRoom::factory()->create();
+        ChatMember::factory()->create(['chat_room_id' => $room->id, 'user_id' => $user->id]);
+        $message = ChatMessage::factory()->create(['chat_room_id' => $room->id]);
+
+        view()->composer('chat-room.show', static fn () => throw new RuntimeException('Chat render fixture'));
+        $this->actingAs($user)->get(route('chat.show', $room))->assertServerError();
+        $this->assertDatabaseMissing('notification_views', ['source_id' => $message->id]);
+    }
+
+    public function test_qa_render_failure_does_not_persist_receipt(): void
+    {
+        $thread = QaThread::factory()->create();
+        $reply = QaReply::factory()->create(['qa_thread_id' => $thread->id]);
+
+        view()->composer('qa-thread.show', static fn () => throw new RuntimeException('Q&A render fixture'));
+        $this->actingAs($thread->user)->get(route('qa-board.show', $thread))->assertServerError();
+        $this->assertDatabaseMissing('notification_views', ['source_id' => $reply->id]);
     }
 
     public function test_mail_link_uses_intended_login_and_only_the_detail_marks_read(): void

@@ -49,6 +49,11 @@
                                     href="{{ route('admin.announcements.show', $announcement) }}"
                                     class="font-semibold text-primary-700 hover:underline"
                                 >{{ $announcement->title }}</a>
+                                @if ($announcement->dispatch_failed_at)
+                                    <span class="ml-1 text-xs text-ink-600">受付済み・失敗</span>
+                                @elseif (! $announcement->dispatched_at)
+                                    <span class="ml-1 text-xs text-ink-600">受付済み</span>
+                                @endif
                             </x-table.cell>
                             <x-table.cell>
                                 <x-badge variant="info" size="sm">{{ $announcement->target_type->label() }}</x-badge>
@@ -58,7 +63,7 @@
                                     <span class="ml-1 text-xs text-ink-600">{{ $announcement->target_user_name }}</span>
                                 @endif
                             </x-table.cell>
-                            <x-table.cell class="text-right tnum">{{ $announcement->dispatched_count }}</x-table.cell>
+                            <x-table.cell class="text-right tnum">{{ $announcement->dispatched_at === null ? '—' : $announcement->dispatched_count }}</x-table.cell>
                             <x-table.cell>{{ $announcement->dispatched_at?->format('Y/m/d H:i') ?? '—' }}</x-table.cell>
                             <x-table.cell>{{ $announcement->created_by_name ?? '—' }}</x-table.cell>
                         </x-table.row>

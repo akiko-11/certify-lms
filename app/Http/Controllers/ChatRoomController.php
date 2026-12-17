@@ -18,7 +18,7 @@ use App\UseCases\Chat\StoreMessageAction;
 use Illuminate\Contracts\Support\Renderable;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\View\View;
+use Illuminate\Http\Response;
 
 /**
  * Chat Controller。受講生 / コーチ / admin 共通で利用される。
@@ -84,12 +84,11 @@ class ChatRoomController extends Controller
         Request $request,
         ChatUnreadCountService $unreadCount,
         NotificationReadService $notificationRead,
-    ): View {
+    ): Response {
         $this->authorize('view', $room);
 
         $viewer = auth()->user();
         $room = $action($room, $viewer);
-        $notificationRead->markDisplayed($viewer, NotificationType::ChatMessage, $room->messages->modelKeys());
 
         $navRoomsQuery = ChatRoom::query()
             ->with(['enrollment.certification.coaches', 'enrollment.user', 'latestMessage.sender']);
@@ -122,7 +121,7 @@ class ChatRoomController extends Controller
             ->limit(50)
             ->get();
 
-        return view('chat-room.show', [
+        $view = view('chat-room.show', [
             'room' => $room,
             'messages' => $room->messages,
             'navRooms' => $navRooms,
@@ -130,6 +129,8 @@ class ChatRoomController extends Controller
             'coachFilters' => $coachFilters,
             'adminFilters' => $adminFilters,
         ]);
+
+        return $notificationRead->renderWithDisplayed($viewer, NotificationType::ChatMessage, $room->messages->modelKeys(), $view);
     }
 
     /**

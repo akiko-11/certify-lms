@@ -68,9 +68,7 @@ final class AnnouncementController extends Controller
             return $redirect;
         }
 
-        return $result['mailFailed']
-            ? $redirect->with('warning', 'お知らせを配信しましたが、送信できなかったメールがあります。')
-            : $redirect->with('success', 'お知らせを配信しました。');
+        return $redirect->with('success', 'お知らせの配信を受け付けました。');
     }
 
     public function show(string $announcement): View

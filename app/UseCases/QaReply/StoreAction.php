@@ -8,7 +8,8 @@ use App\Enums\NotificationType;
 use App\Models\QaReply;
 use App\Models\QaThread;
 use App\Models\User;
-use App\Services\NotificationDeliveryService;
+use App\Services\NotificationDispatchService;
+use Illuminate\Support\Facades\DB;
 
 final class StoreAction
 {
@@ -20,15 +21,23 @@ final class StoreAction
         User $user,
         array $validated
     ): QaReply {
-        $reply = new QaReply;
+        return DB::transaction(function () use ($thread, $user, $validated): QaReply {
+            $reply = new QaReply;
+            $reply->qa_thread_id = $thread->id;
+            $reply->user_id = $user->id;
+            $reply->body = $validated['body'];
+            $reply->save();
 
-        $reply->qa_thread_id = $thread->id;
-        $reply->user_id = $user->id;
-        $reply->body = $validated['body'];
+            if ($thread->user_id !== $user->id) {
+                app(NotificationDispatchService::class)->afterCommit(
+                    NotificationType::QaReply,
+                    $reply->id,
+                    $thread->user_id,
+                    ['actor_name' => $user->name ?? '利用者'],
+                );
+            }
 
-        $reply->save();
-        app(NotificationDeliveryService::class)->afterCommit(NotificationType::QaReply, $reply->id, $user->id);
-
-        return $reply;
+            return $reply;
+        });
     }
 }
