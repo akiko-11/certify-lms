@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tests\Feature\UseCases\Notification;
 
-use App\Enums\NotificationType;
 use App\Enums\UserStatus;
 use App\Models\Certification;
 use App\Models\ChatMember;
@@ -15,7 +14,6 @@ use App\Models\Meeting;
 use App\Models\QaThread;
 use App\Models\User;
 use App\Notifications\BusinessNotificationMail;
-use App\Services\NotificationDeliveryService;
 use App\UseCases\Chat\StoreMessageAction;
 use App\UseCases\QaReply\StoreAction;
 use Illuminate\Database\Events\QueryExecuted;
@@ -23,6 +21,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use RuntimeException;
+use Tests\Feature\Queue\QueuedNotificationDeliveryTest;
 use Tests\TestCase;
 
 final class NotificationDeliveryTest extends TestCase
@@ -32,6 +31,7 @@ final class NotificationDeliveryTest extends TestCase
     public function test_chat_notifies_every_eligible_member_including_former_coach_only_once(): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         $sender = User::factory()->student()->create();
         $coach = User::factory()->coach()->create();
         $former = User::factory()->coach()->create();
@@ -45,7 +45,7 @@ final class NotificationDeliveryTest extends TestCase
         }
         $withdrawn->delete();
         $message = app(StoreMessageAction::class)($sender, $room, ['body' => 'チャット本文全文']);
-        app(NotificationDeliveryService::class)->deliver(NotificationType::ChatMessage, $message->id, $sender->id);
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain());
 
         $this->assertDatabaseCount('notifications', 2);
         $this->assertDatabaseCount('notification_mail_claims', 2);
@@ -67,6 +67,7 @@ final class NotificationDeliveryTest extends TestCase
     public function test_reservation_and_cancellation_send_to_opposite_participants(): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         $student = User::factory()->student()->create(['max_meetings' => 3]);
         $coach = User::factory()->coach()->create();
         $admin = User::factory()->admin()->create();
@@ -81,6 +82,8 @@ final class NotificationDeliveryTest extends TestCase
         ])->assertSessionHas('success');
         $meeting = Meeting::query()->where('enrollment_id', $enrollment->id)->sole();
         $this->actingAs($coach)->post(route('meetings.cancel', $meeting))->assertSessionHas('success');
+        $this->assertDatabaseCount('notifications', 0);
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain());
 
         $this->assertDatabaseCount('notifications', 2);
         $this->assertDatabaseHas('notifications', ['notifiable_id' => $coach->id, 'type' => 'meeting_reserved', 'source_id' => $meeting->id]);
@@ -93,6 +96,7 @@ final class NotificationDeliveryTest extends TestCase
     public function test_reply_notification_waits_for_commit_and_excludes_self_replies(): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         $student = User::factory()->student()->create();
         $answerer = User::factory()->student()->create();
         $thread = QaThread::factory()->create(['user_id' => $student->id]);
@@ -111,6 +115,7 @@ final class NotificationDeliveryTest extends TestCase
         $reply = $action($thread, $answerer, ['body' => '回答本文全文']);
         Notification::assertNothingSent();
         DB::commit();
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain());
         $this->assertDatabaseCount('notifications', 1);
         $this->assertDatabaseHas('notifications', ['notifiable_id' => $student->id, 'qa_reply_id' => $reply->id]);
         Notification::assertSentToTimes($student, BusinessNotificationMail::class, 1);
@@ -119,6 +124,7 @@ final class NotificationDeliveryTest extends TestCase
     public function test_in_app_insert_failure_still_attempts_email_and_keeps_other_recipients(): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         $sender = User::factory()->student()->create();
         $failed = User::factory()->coach()->create();
         $other = User::factory()->coach()->create();
@@ -132,6 +138,9 @@ final class NotificationDeliveryTest extends TestCase
             }
         });
         app(StoreMessageAction::class)($sender, $room, ['body' => 'テスト']);
+        QueuedNotificationDeliveryTest::assertOneJobFailure(
+            QueuedNotificationDeliveryTest::drain(), 'DeliverNotificationJob', RuntimeException::class
+        );
         $this->assertDatabaseCount('chat_messages', 1);
         $this->assertDatabaseCount('notifications', 1);
         $this->assertDatabaseHas('notifications', ['notifiable_id' => $other->id]);
@@ -142,6 +151,7 @@ final class NotificationDeliveryTest extends TestCase
     public function test_claim_write_failure_preserves_in_app_notification_and_does_not_send_email(): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         $thread = QaThread::factory()->create();
         DB::connection()->beforeExecuting(static function (string $sql): void {
             if (str_starts_with($sql, 'insert into `notification_mail_claims`')) {
@@ -149,6 +159,9 @@ final class NotificationDeliveryTest extends TestCase
             }
         });
         $reply = app(StoreAction::class)($thread, User::factory()->student()->create(), ['body' => 'テスト']);
+        QueuedNotificationDeliveryTest::assertOneJobFailure(
+            QueuedNotificationDeliveryTest::drain(), 'DeliverNotificationJob', RuntimeException::class
+        );
         $this->assertDatabaseHas('notifications', ['source_id' => $reply->id]);
         $this->assertDatabaseCount('notification_mail_claims', 0);
         Notification::assertNothingSent();
@@ -157,6 +170,7 @@ final class NotificationDeliveryTest extends TestCase
     public function test_mail_is_skipped_if_the_recipient_graduates_between_claim_and_send(): void
     {
         Notification::fake();
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         $thread = QaThread::factory()->create();
         DB::listen(static function (QueryExecuted $query) use ($thread): void {
             if (str_starts_with($query->sql, 'insert into `notification_mail_claims`')) {
@@ -165,17 +179,20 @@ final class NotificationDeliveryTest extends TestCase
         });
 
         $reply = app(StoreAction::class)($thread, User::factory()->student()->create(), ['body' => 'テスト']);
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain());
         $this->assertDatabaseHas('notifications', ['source_id' => $reply->id]);
-        $this->assertDatabaseHas('notification_mail_claims', ['source_id' => $reply->id]);
+        $this->assertDatabaseMissing('notification_mail_claims', ['source_id' => $reply->id]);
         Notification::assertNothingSent();
     }
 
     public function test_mail_channel_failure_leaves_in_app_notification_and_claim(): void
     {
         Notification::shouldReceive('sendNow')->once()->andThrow(new RuntimeException('Simulated mail failure'));
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
         $thread = QaThread::factory()->create();
         $reply = app(StoreAction::class)($thread, User::factory()->student()->create(), ['body' => 'テスト']);
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain());
         $this->assertDatabaseHas('notifications', ['source_id' => $reply->id]);
-        $this->assertDatabaseHas('notification_mail_claims', ['source_id' => $reply->id]);
+        $this->assertDatabaseHas('notification_mail_claims', ['source_id' => $reply->id, 'status' => 'unknown']);
     }
 }

@@ -15,6 +15,7 @@ use App\Notifications\BusinessNotificationMail;
 use Database\Seeders\AnnouncementSeeder;
 use DOMDocument;
 use DOMXPath;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Support\Facades\DB;
@@ -24,6 +25,7 @@ use Illuminate\Support\Str;
 use Mockery;
 use PHPUnit\Framework\Attributes\DataProvider;
 use RuntimeException;
+use Tests\Feature\Queue\QueuedNotificationDeliveryTest;
 use Tests\TestCase;
 
 final class AnnouncementTest extends TestCase
@@ -71,8 +73,9 @@ final class AnnouncementTest extends TestCase
             'target_user_id' => ['ignored'],
             'target_certification_id' => false,
         ]));
+        $this->runDelivery();
         $history = DB::table('announcements')->sole();
-        $response->assertRedirect(self::URL.'/'.$history->id)->assertSessionHas('success', 'お知らせを配信しました。');
+        $response->assertRedirect(self::URL.'/'.$history->id)->assertSessionHas('success', 'お知らせの配信を受け付けました。');
         $this->assertNull($history->target_user_id);
         $this->assertNull($history->target_certification_id);
         $this->assertEquals(4, $history->dispatched_count);
@@ -107,6 +110,7 @@ final class AnnouncementTest extends TestCase
             'target_type' => 'certification',
             'target_certification_id' => $qualification->id,
         ]));
+        $this->runDelivery();
         $history = DB::table('announcements')->sole();
         $response->assertRedirect(self::URL.'/'.$history->id);
         $this->assertSame($qualification->id, $history->target_certification_id);
@@ -128,8 +132,9 @@ final class AnnouncementTest extends TestCase
         $admin = User::factory()->admin()->create();
         $this->travelTo(now()->startOfSecond());
         $response = $this->actingAs($admin)->post(self::URL, $this->payload($admin));
+        $this->runDelivery();
         $history = DB::table('announcements')->sole();
-        $response->assertRedirect(self::URL.'/'.$history->id)->assertSessionHas('success', 'お知らせを配信しました。');
+        $response->assertRedirect(self::URL.'/'.$history->id)->assertSessionHas('success', 'お知らせの配信を受け付けました。');
         $this->assertEquals(0, $history->dispatched_count);
         $this->assertSame(now()->toDateTimeString(), $history->dispatched_at);
         $this->get(self::URL.'/'.$history->id)->assertOk()->assertSee('0 件');
@@ -139,8 +144,9 @@ final class AnnouncementTest extends TestCase
             'target_type' => 'certification',
             'target_certification_id' => $qualification->id,
         ]));
+        $this->runDelivery();
         $history = DB::table('announcements')->where('target_type', 'certification')->sole();
-        $response->assertRedirect(self::URL.'/'.$history->id)->assertSessionHas('success', 'お知らせを配信しました。');
+        $response->assertRedirect(self::URL.'/'.$history->id)->assertSessionHas('success', 'お知らせの配信を受け付けました。');
         $this->assertSame($qualification->id, $history->target_certification_id);
         $this->assertEquals(0, $history->dispatched_count);
         $this->assertSame(now()->toDateTimeString(), $history->dispatched_at);
@@ -161,6 +167,7 @@ final class AnnouncementTest extends TestCase
         $otherAdmin = User::factory()->admin()->create();
         $data = $this->payload($admin, ['target_type' => 'user', 'target_user_id' => $student->id]);
         $response = $this->actingAs($admin)->post(self::URL, $data);
+        $this->runDelivery();
         $history = DB::table('announcements')->sole();
         $response->assertRedirect(self::URL.'/'.$history->id);
         $this->assertSame($student->id, DB::table('notifications')->sole()->notifiable_id);
@@ -250,6 +257,7 @@ final class AnnouncementTest extends TestCase
             'target_user_id' => $student->id,
         ]))->assertSessionHas('success')->assertSessionHasNoErrors();
 
+        $this->runDelivery();
         $this->assertSame($expectedBody, Announcement::query()->sole()->body);
         $this->assertSame($expectedBody, $student->notifications()->sole()->data['body']);
         Notification::assertSentToTimes($student, BusinessNotificationMail::class, 1);
@@ -440,7 +448,7 @@ final class AnnouncementTest extends TestCase
         Notification::assertNothingSent();
     }
 
-    public function test_second_notification_insert_failure_rolls_back_and_same_form_can_retry(): void
+    public function test_second_notification_insert_failure_rolls_back_and_parent_can_retry(): void
     {
         Notification::fake();
         $admin = User::factory()->admin()->create();
@@ -455,15 +463,18 @@ final class AnnouncementTest extends TestCase
                 $notification->id = $firstId;
             }
         });
-        $this->actingAs($admin)->post(self::URL, $payload)->assertRedirect(self::URL.'/create')
-            ->assertSessionHas('error', 'お知らせの配信に失敗しました。時間をおいて再度お試しください。')
-            ->assertSessionHasInput('submission_token', $payload['submission_token']);
+        $this->actingAs($admin)->post(self::URL, $payload)->assertSessionHas('success');
+        $history = Announcement::query()->sole();
+        QueuedNotificationDeliveryTest::assertOneJobFailure(
+            QueuedNotificationDeliveryTest::drain('announcement-fanout'), 'DispatchAnnouncementJob', UniqueConstraintViolationException::class
+        );
         $this->assertSame(2, $attempts);
-        $this->assertDatabaseCount('announcements', 0);
+        $this->assertNull($history->fresh()->dispatched_at);
         $this->assertDatabaseCount('notifications', 0);
         Notification::assertNothingSent();
 
-        $this->post(self::URL, $payload)->assertSessionHas('success');
+        $this->post(self::URL, $payload)->assertRedirect(self::URL.'/'.$history->id);
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('announcement-fanout', retry: true));
         $this->assertDatabaseCount('announcements', 1);
         $this->assertDatabaseCount('notifications', 2);
     }
@@ -488,7 +499,7 @@ final class AnnouncementTest extends TestCase
     {
         $admin = User::factory()->admin()->create();
         [$first, $second, $third] = User::factory()->student()->count(3)->create()->sortBy('id')->values()->all();
-        Log::shouldReceive('warning')->twice()->andThrow(new RuntimeException('Simulated log failure'));
+        Log::shouldReceive('warning')->once()->andThrow(new RuntimeException('Simulated log failure'));
         Notification::shouldReceive('sendNow')->once()->ordered()->with(
             Mockery::on(fn (User $user) => $user->is($first)), Mockery::type(BusinessNotificationMail::class)
         )->andReturnUsing(function () use ($second, $third): void {
@@ -503,24 +514,30 @@ final class AnnouncementTest extends TestCase
         );
         $payload = $this->payload($admin);
         $response = $this->actingAs($admin)->post(self::URL, $payload);
+        $this->runDelivery();
         $history = DB::table('announcements')->sole();
         $response->assertRedirect(self::URL.'/'.$history->id)
-            ->assertSessionHas('warning', 'お知らせを配信しましたが、送信できなかったメールがあります。');
+            ->assertSessionHas('success', 'お知らせの配信を受け付けました。');
         $this->post(self::URL, $payload)->assertRedirect(self::URL.'/'.$history->id);
         $this->assertDatabaseCount('notifications', 3);
+        $this->assertDatabaseHas('notification_mail_claims', ['notifiable_id' => $first->id, 'status' => 'unknown']);
+        $this->assertDatabaseMissing('notification_mail_claims', ['notifiable_id' => $second->id]);
+        $this->assertDatabaseHas('notification_mail_claims', ['notifiable_id' => $third->id, 'status' => 'sent']);
     }
 
-    public function test_all_mail_failures_keep_the_dispatch_and_show_warning(): void
+    public function test_all_mail_failures_keep_the_confirmed_dispatch(): void
     {
         $admin = User::factory()->admin()->create();
         User::factory()->student()->count(2)->create();
         Notification::shouldReceive('sendNow')->twice()->andThrow(new RuntimeException('Simulated SMTP failure'));
 
         $response = $this->actingAs($admin)->post(self::URL, $this->payload($admin));
+        $this->runDelivery();
         $history = DB::table('announcements')->sole();
         $response->assertRedirect(self::URL.'/'.$history->id)
-            ->assertSessionHas('warning', 'お知らせを配信しましたが、送信できなかったメールがあります。');
+            ->assertSessionHas('success', 'お知らせの配信を受け付けました。');
         $this->assertEquals(2, $history->dispatched_count);
+        $this->assertSame(2, DB::table('notification_mail_claims')->where('status', 'unknown')->count());
         $this->assertDatabaseCount('notifications', 2);
     }
 
@@ -557,6 +574,37 @@ final class AnnouncementTest extends TestCase
         $this->assertDatabaseCount('notifications', 4);
         $this->assertSame(3, $student->notifications()->where('read_at', $readAt)->count());
         Notification::assertNothingSent();
+    }
+
+    public function test_list_distinguishes_pending_from_zero_and_multiple_confirmed_recipients(): void
+    {
+        $admin = User::factory()->admin()->create();
+        Announcement::factory()->create(['title' => 'Pending fixture', 'dispatched_at' => null]);
+        Announcement::factory()->create(['title' => 'Zero fixture', 'dispatched_count' => 0]);
+        Announcement::factory()->create(['title' => 'Multiple fixture', 'dispatched_count' => 3]);
+
+        $response = $this->actingAs($admin)->get(self::URL)->assertOk();
+        $doc = new DOMDocument;
+        @$doc->loadHTML($response->getContent());
+        $xpath = new DOMXPath($doc);
+        foreach (['Pending fixture' => '—', 'Zero fixture' => '0', 'Multiple fixture' => '3'] as $title => $expected) {
+            $cell = $xpath->query("//tr[.//a[normalize-space()='{$title}']]/td[3]")->item(0);
+            $this->assertNotNull($cell);
+            $this->assertSame($expected, trim($cell->textContent));
+            $confirmedAt = trim($cell->nextElementSibling->textContent);
+            if ($title === 'Pending fixture') {
+                $this->assertSame('—', $confirmedAt);
+            } else {
+                $this->assertMatchesRegularExpression('~^\d{4}/\d{2}/\d{2} \d{2}:\d{2}$~', $confirmedAt);
+            }
+        }
+    }
+
+    private function runDelivery(): void
+    {
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('announcement-fanout'));
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('announcement-mail'));
     }
 
     private function payload(User $admin, array $overrides = []): array

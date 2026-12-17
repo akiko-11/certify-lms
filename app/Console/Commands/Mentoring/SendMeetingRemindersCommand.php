@@ -28,8 +28,15 @@ final class SendMeetingRemindersCommand extends Command
             return self::INVALID;
         }
 
-        $count = $action($type);
+        $failures = 0;
+        $count = $action($type, $failures);
         $this->info("検索対象の面談 {$count} 件を確認しました。");
+
+        if ($failures > 0) {
+            $this->error("配信依頼を保存できなかった面談 {$failures} 件があります。");
+
+            return self::FAILURE;
+        }
 
         return self::SUCCESS;
     }

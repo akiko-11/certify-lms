@@ -12,11 +12,27 @@ use Closure;
 use Illuminate\Http\Response;
 use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Support\Facades\DB;
+use Illuminate\View\View;
 use Throwable;
 
 final class NotificationReadService
 {
     public function __construct(private readonly NotificationVisibility $visibility) {}
+
+    /** @param list<string> $sourceIds */
+    public function renderWithDisplayed(User $user, NotificationType $type, array $sourceIds, View $view): Response
+    {
+        if ($sourceIds === [] || ! $this->visibility->canUseInbox($user)) {
+            return new Response($view);
+        }
+
+        return DB::transaction(function () use ($user, $type, $sourceIds, $view): Response {
+            $this->markDisplayed($user, $type, $sourceIds);
+
+            // Rendering uses the new badge count. A render error rolls back the read changes.
+            return new Response($view);
+        });
+    }
 
     /** @param list<string> $sourceIds */
     public function markDisplayed(User $user, NotificationType $type, array $sourceIds): void
@@ -27,13 +43,22 @@ final class NotificationReadService
 
         try {
             $readAt = now();
-            foreach (array_chunk($sourceIds, 500) as $chunk) {
-                $this->visibility->visibleTo($user)
-                    ->where('type', $type->value)
-                    ->whereIn('source_id', $chunk)
-                    ->whereNull('read_at')
-                    ->update(['read_at' => $readAt]);
-            }
+            DB::transaction(function () use ($user, $type, $sourceIds, $readAt): void {
+                User::query()->lockForUpdate()->findOrFail($user->id);
+                foreach (array_chunk(array_unique($sourceIds), 500) as $chunk) {
+                    if (in_array($type, [NotificationType::ChatMessage, NotificationType::QaReply], true)) {
+                        DB::table('notification_views')->upsert(array_map(fn ($id) => [
+                            'user_id' => $user->id, 'type' => $type->value, 'source_id' => $id, 'read_at' => $readAt,
+                        ], $chunk), ['user_id', 'type', 'source_id'], ['user_id']);
+                    }
+
+                    $this->visibility->visibleTo($user)
+                        ->where('type', $type->value)
+                        ->whereIn('source_id', $chunk)
+                        ->whereNull('read_at')
+                        ->update(['read_at' => $readAt]);
+                }
+            });
         } catch (Throwable $failure) {
             $this->logFailure($user, $type->value, $failure);
         }

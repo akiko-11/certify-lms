@@ -31,7 +31,9 @@ use RuntimeException;
 use Symfony\Component\Mailer\Envelope;
 use Symfony\Component\Mailer\SentMessage;
 use Symfony\Component\Mime\RawMessage;
+use Tests\Feature\Queue\QueuedNotificationDeliveryTest;
 use Tests\TestCase;
+use Throwable;
 
 final class MeetingReminderDeliveryTest extends TestCase
 {
@@ -166,9 +168,9 @@ final class MeetingReminderDeliveryTest extends TestCase
             config(['app.url' => '/missing-origin']);
         }
 
-        $this->runReminder();
+        $this->runReminder(expectedFailures: $mailFails ? ['prepare', 'prepare'] : ['runtime', 'runtime']);
         $this->assertDatabaseCount('notifications', $databaseFails ? 0 : 2);
-        $this->assertDatabaseCount('notification_mail_claims', $mailFails ? 0 : 2);
+        $this->assertSame(2, DB::table('notification_mail_claims')->where('status', $mailFails ? 'retryable' : 'sent')->count());
         $this->assertCount($mailFails ? 0 : 2, $this->messages());
 
         $original = DB::table('notifications')->pluck('id')->all();
@@ -193,19 +195,19 @@ final class MeetingReminderDeliveryTest extends TestCase
         ];
     }
 
-    public function test_invalid_sender_releases_claims_and_retries_only_the_missing_mail(): void
+    public function test_invalid_sender_records_retryable_claims_and_retries_only_the_missing_mail(): void
     {
         $this->meeting();
         $originalFrom = config('mail.from');
         try {
             config(['mail.from' => ['address' => 'invalid-sender', 'name' => 'Fixture']]);
             Mail::purge('array');
-            $this->runReminder();
+            $this->runReminder(expectedFailures: ['prepare', 'prepare']);
 
             $originalIds = DB::table('notifications')->orderBy('id')->pluck('id')->all();
             $this->assertCount(2, $originalIds);
             $this->assertCount(0, $this->messages());
-            $this->assertDatabaseCount('notification_mail_claims', 0);
+            $this->assertSame(2, DB::table('notification_mail_claims')->where('status', 'retryable')->count());
         } finally {
             config(['mail.from' => $originalFrom]);
             Mail::purge('array');
@@ -217,7 +219,7 @@ final class MeetingReminderDeliveryTest extends TestCase
         $this->assertSame($originalIds, DB::table('notifications')->orderBy('id')->pluck('id')->all());
     }
 
-    public function test_vetoed_recipient_does_not_keep_a_claim_or_block_other_sends(): void
+    public function test_vetoed_recipient_can_retry_and_does_not_block_other_sends(): void
     {
         $meeting = $this->meeting();
         $other = $this->meeting(['scheduled_at' => '2026-12-11 16:00:00']);
@@ -229,12 +231,12 @@ final class MeetingReminderDeliveryTest extends TestCase
             return $veto && $event->message->getTo()[0]->getAddress() === $meeting->student->email ? false : null;
         });
 
-        $this->runReminder();
+        $this->runReminder(expectedFailures: ['prepare']);
 
         $originalIds = DB::table('notifications')->orderBy('id')->pluck('id')->all();
         $this->assertCount(4, $originalIds);
         $this->assertCount(3, $this->messages());
-        $this->assertDatabaseMissing('notification_mail_claims', ['source_id' => $meeting->id, 'notifiable_id' => $meeting->student_id]);
+        $this->assertDatabaseHas('notification_mail_claims', ['source_id' => $meeting->id, 'notifiable_id' => $meeting->student_id, 'status' => 'retryable']);
         $this->assertSame(2, DB::table('notification_mail_claims')->where('source_id', $other->id)->count());
         $veto = false;
         $this->runReminder();
@@ -296,23 +298,23 @@ final class MeetingReminderDeliveryTest extends TestCase
         }
     }
 
-    public function test_claim_release_failure_is_logged_and_claim_is_retained(): void
+    public function test_claim_update_failure_is_logged_and_claim_is_retained(): void
     {
         $first = $this->meeting();
         $other = $this->meeting(['scheduled_at' => '2026-12-11 16:00:00']);
         Log::spy();
         config(['app.url' => '/missing-origin']);
         DB::connection()->beforeExecuting(static function (string $sql, array $bindings) use ($first): void {
-            if (str_starts_with($sql, 'delete from `notification_mail_claims`') && in_array($first->id, $bindings, true)) {
-                throw new RuntimeException('Claim deletion failed.');
+            if (str_starts_with($sql, 'update `notification_mail_claims`') && in_array($first->id, $bindings, true) && in_array('retryable', $bindings, true)) {
+                throw new RuntimeException('Claim update failed.');
             }
         });
 
-        $this->runReminder();
-        $this->assertDatabaseCount('notification_mail_claims', 2);
+        $this->runReminder(expectedFailures: ['prepare', 'prepare', 'runtime', 'runtime']);
+        $this->assertSame(2, DB::table('notification_mail_claims')->where('status', 'preparing')->count());
         $this->assertCount(0, $this->messages());
         config(['app.url' => 'https://lms.example.test']);
-        $this->runReminder();
+        $this->runReminder(expectedFailures: ['owned', 'owned']);
 
         $this->assertDatabaseCount('notifications', 4);
         $this->assertDatabaseCount('notification_mail_claims', 4);
@@ -321,7 +323,7 @@ final class MeetingReminderDeliveryTest extends TestCase
             $this->assertStringContainsString('/meetings/'.$other->id, $message->getOriginalMessage()->getTextBody());
         }
         Log::shouldHaveReceived('warning')->withArgs(
-            static fn (string $message, array $context): bool => $context['stage'] === 'mail_claim_release'
+            static fn (string $message, array $context): bool => $context['stage'] === 'mail_claim_update'
                 && $context['source_id'] === $first->id
         )->twice();
     }
@@ -339,7 +341,7 @@ final class MeetingReminderDeliveryTest extends TestCase
             }
         });
 
-        $this->runReminder();
+        $this->runReminder(expectedFailures: ['constraint']);
 
         $this->assertDatabaseMissing('notifications', ['notifiable_id' => $meeting->student_id]);
         $this->assertDatabaseHas('notifications', ['notifiable_id' => $meeting->coach_id]);
@@ -351,22 +353,22 @@ final class MeetingReminderDeliveryTest extends TestCase
         );
     }
 
-    public function test_failed_hourly_mail_is_not_reprocessed_after_the_search_window(): void
+    public function test_failed_hourly_mail_is_retried_after_search_window_before_start(): void
     {
         $meeting = $this->meeting();
         $this->travelTo(Carbon::parse('2026-12-11 14:00:00', 'Asia/Tokyo'));
         config(['app.url' => '/missing-origin']);
-        $this->runReminder('one_hour_before');
+        $this->runReminder('one_hour_before', expectedFailures: ['prepare', 'prepare']);
         $this->assertDatabaseHas('notifications', ['source_id' => $meeting->id]);
-        $this->assertDatabaseCount('notification_mail_claims', 0);
+        $this->assertSame(2, DB::table('notification_mail_claims')->where('status', 'retryable')->count());
 
         $this->travel(6)->minutes();
         config(['app.url' => 'https://lms.example.test']);
         $this->runReminder('one_hour_before');
 
         $this->assertDatabaseCount('notifications', 2);
-        $this->assertDatabaseCount('notification_mail_claims', 0);
-        $this->assertCount(0, $this->messages());
+        $this->assertSame(2, DB::table('notification_mail_claims')->where('status', 'sent')->count());
+        $this->assertCount(2, $this->messages());
     }
 
     #[DataProvider('lateChanges')]
@@ -448,9 +450,23 @@ final class MeetingReminderDeliveryTest extends TestCase
         return Meeting::factory()->create($attributes + ['scheduled_at' => '2026-12-11 15:00:00']);
     }
 
-    private function runReminder(string $window = 'eve'): void
+    private function runReminder(string $window = 'eve', array $expectedFailures = []): void
     {
         $this->artisan('notifications:send-meeting-reminders', ['--window' => $window])->assertSuccessful();
+        $failures = QueuedNotificationDeliveryTest::drain('meeting-reminders', retry: true);
+        $classifications = array_map(function (Throwable $failure): string {
+            $message = $failure->getMessage();
+            $this->assertStringStartsWith('Notification job DeliverNotificationJob failed for dispatch ', $message);
+
+            return match (true) {
+                str_ends_with($message, 'Notification mail failed before transport.') => 'prepare',
+                str_ends_with($message, 'The previous attempt still owns the notification mail.') => 'owned',
+                str_contains($message, UniqueConstraintViolationException::class) => 'constraint',
+                str_ends_with($message, '(RuntimeException).') => 'runtime',
+                default => $message,
+            };
+        }, $failures);
+        $this->assertEqualsCanonicalizing($expectedFailures, $classifications);
     }
 
     private function messages(): array

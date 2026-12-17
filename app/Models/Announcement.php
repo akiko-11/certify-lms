@@ -18,12 +18,15 @@ final class Announcement extends Model
         'title', 'body', 'target_type', 'target_certification_id', 'target_certification_name',
         'target_user_id', 'target_user_name', 'created_by_user_id', 'created_by_name',
         'dispatched_count', 'dispatched_at', 'submission_token',
+        'fanout_cursor', 'fanout_completed_at', 'dispatch_failed_at',
     ];
 
     protected $casts = [
         'target_type' => AnnouncementTargetType::class,
         'dispatched_count' => 'integer',
         'dispatched_at' => 'datetime',
+        'fanout_completed_at' => 'datetime',
+        'dispatch_failed_at' => 'datetime',
     ];
 
     public function summary(): string

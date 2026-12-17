@@ -5,36 +5,34 @@ declare(strict_types=1);
 namespace App\UseCases\Announcement;
 
 use App\Enums\AnnouncementTargetType;
+use App\Enums\NotificationType;
 use App\Enums\UserRole;
 use App\Enums\UserStatus;
 use App\Models\Announcement;
 use App\Models\User;
-use App\Notifications\BusinessNotificationMail;
 use App\Services\AnnouncementRecipients;
-use App\Services\NotificationFailureLog;
-use App\Services\NotificationMailUrl;
+use App\Services\NotificationDispatchService;
 use Illuminate\Database\UniqueConstraintViolationException;
-use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use RuntimeException;
-use Throwable;
 
 final class StoreAction
 {
-    public function __construct(private readonly AnnouncementRecipients $recipients) {}
+    public function __construct(
+        private readonly AnnouncementRecipients $recipients,
+        private readonly NotificationDispatchService $dispatches,
+    ) {}
 
-    /** @return array{announcement: Announcement, created: bool, mailFailed: bool} */
+    /** @return array{announcement: Announcement, created: bool} */
     public function __invoke(User $actor, array $data): array
     {
         try {
-            [$announcement, $notifications] = DB::transaction(fn () => $this->register($actor, $data));
+            return DB::transaction(fn () => $this->register($actor, $data));
         } catch (UniqueConstraintViolationException $failure) {
             if (! str_starts_with($failure->getSql(), 'insert into `announcements` ')
                 || (int) ($failure->errorInfo[1] ?? 0) !== 1062
-                || ! preg_match("/ for key '(?:announcements\.)?announcements_submission_token_unique'\z/", $failure->errorInfo[2] ?? '')) {
+                || ! preg_match("/ for key '(?:announcements\\.)?announcements_submission_token_unique'\\z/", $failure->errorInfo[2] ?? '')) {
                 throw $failure;
             }
 
@@ -44,27 +42,12 @@ final class StoreAction
                 throw $failure;
             }
 
-            return ['announcement' => $announcement, 'created' => false, 'mailFailed' => false];
+            return ['announcement' => $announcement, 'created' => false];
         }
 
-        $mailFailed = false;
-        if ($notifications !== []) {
-            try {
-                // The HTTP entry point owns the outer transaction and gets the result synchronously.
-                DB::afterCommit(function () use ($announcement, $notifications, &$mailFailed): void {
-                    $mailFailed = $this->sendMail($announcement, $notifications);
-                });
-            } catch (Throwable $failure) {
-                $mailFailed = true;
-                NotificationFailureLog::warning('Announcement mail could not be started', $failure, [
-                    'announcement_id' => $announcement->id,
-                ]);
-            }
-        }
-
-        return ['announcement' => $announcement, 'created' => true, 'mailFailed' => $mailFailed];
     }
 
+    /** @return array{announcement: Announcement, created: bool} */
     private function register(User $actor, array $data): array
     {
         $currentActor = User::query()->sharedLock()->find($actor->getKey());
@@ -74,8 +57,14 @@ final class StoreAction
             403,
         );
 
+        $replay = Announcement::query()->where('submission_token', $data['submission_token'])
+            ->where('created_by_user_id', $currentActor->id)->first();
+        if ($replay !== null) {
+            return ['announcement' => $replay, 'created' => false];
+        }
+
         $targetType = AnnouncementTargetType::from($data['target_type']);
-        // Claim the token before checking mutable targets. A rollback releases the claim.
+        // A concurrent repost must resolve to the existing announcement before checking its targets again.
         $announcement = Announcement::create([
             'title' => $data['title'],
             'body' => $data['body'],
@@ -83,78 +72,56 @@ final class StoreAction
             'created_by_user_id' => $currentActor->id,
             'created_by_name' => $currentActor->name,
             'dispatched_count' => 0,
-            'dispatched_at' => now(),
             'submission_token' => $data['submission_token'],
         ]);
 
-        $candidateIds = match ($targetType) {
-            AnnouncementTargetType::AllStudents => $this->recipients->students()->pluck('id'),
-            AnnouncementTargetType::Certification => $this->certificationCandidates($announcement, $data['target_certification_id']),
-            AnnouncementTargetType::User => collect([$data['target_user_id']]),
-        };
-        $students = $this->recipients->lockStudents($candidateIds);
+        if ($targetType === AnnouncementTargetType::Certification) {
+            $qualification = $this->recipients->certifications()->sharedLock()->find($data['target_certification_id']);
+            if ($qualification === null) {
+                throw ValidationException::withMessages(['target_certification_id' => '配信対象に指定できる資格を選択してください。']);
+            }
+
+            $announcement->update([
+                'target_certification_id' => $qualification->id,
+                'target_certification_name' => $qualification->name,
+            ]);
+        }
 
         if ($targetType === AnnouncementTargetType::User) {
-            $student = $students->first();
+            $student = $this->recipients->students()->sharedLock()->find($data['target_user_id']);
             if ($student === null) {
                 throw ValidationException::withMessages(['target_user_id' => '配信対象に指定できる受講生を選択してください。']);
             }
-            $announcement->fill(['target_user_id' => $student->id, 'target_user_name' => $student->name]);
+
+            $announcement->update(['target_user_id' => $student->id, 'target_user_name' => $student->name]);
         }
 
-        $notifications = [];
-        $attributes = $announcement->notificationAttributes();
-        foreach ($students as $student) {
-            $notice = $student->notifications()->create($attributes + ['id' => (string) Str::uuid()]);
-            $notifications[$student->id] = $notice->id;
-        }
+        $this->dispatches->afterCommit(NotificationType::AdminAnnouncement, $announcement->id);
 
-        $announcement->fill(['dispatched_count' => count($notifications), 'dispatched_at' => now()])->save();
-
-        return [$announcement, $notifications];
+        return ['announcement' => $announcement, 'created' => true];
     }
 
-    private function certificationCandidates(Announcement $announcement, string $id): Collection
+    public function confirm(string $id): Announcement
     {
-        $certification = $this->recipients->certifications()->sharedLock()->find($id);
-        if ($certification === null) {
-            throw ValidationException::withMessages(['target_certification_id' => '配信対象に指定できる資格を選択してください。']);
-        }
-
-        $announcement->fill([
-            'target_certification_id' => $certification->id,
-            'target_certification_name' => $certification->name,
-        ]);
-
-        return $this->recipients->learningStudentIds($certification);
-    }
-
-    private function sendMail(Announcement $announcement, array $notifications): bool
-    {
-        $failed = false;
-        $summary = $announcement->summary();
-        foreach ($notifications as $studentId => $notificationId) {
-            try {
-                $student = User::query()->find($studentId);
-                if ($student === null || $student->status === UserStatus::Withdrawn) {
-                    throw new RuntimeException('The announcement recipient has withdrawn.');
-                }
-
-                Notification::sendNow($student, new BusinessNotificationMail(
-                    $announcement->title,
-                    $summary,
-                    NotificationMailUrl::to('notifications.show', $notificationId),
-                    null,
-                ));
-            } catch (Throwable $failure) {
-                $failed = true;
-                NotificationFailureLog::warning('Announcement mail was not sent', $failure, [
-                    'announcement_id' => $announcement->id,
-                    'recipient_id' => $studentId,
-                ]);
+        return DB::transaction(function () use ($id): Announcement {
+            $announcement = Announcement::query()->lockForUpdate()->findOrFail($id);
+            if ($announcement->dispatched_at !== null) {
+                return $announcement;
             }
-        }
 
-        return $failed;
+            $students = $this->recipients->lockStudents($this->recipients->candidates($announcement));
+            $attributes = $announcement->notificationAttributes();
+            foreach ($students as $student) {
+                $student->notifications()->create($attributes + ['id' => (string) Str::uuid()]);
+            }
+
+            $announcement->update([
+                'dispatched_count' => $students->count(),
+                'dispatched_at' => now(),
+                'dispatch_failed_at' => null,
+            ]);
+
+            return $announcement;
+        });
     }
 }

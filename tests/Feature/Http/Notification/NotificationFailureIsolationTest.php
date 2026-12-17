@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Notification;
 use RuntimeException;
+use Tests\Feature\Queue\QueuedNotificationDeliveryTest;
 use Tests\Support\CreatesBusinessNotifications;
 use Tests\TestCase;
 
@@ -81,6 +82,11 @@ final class NotificationFailureIsolationTest extends TestCase
             ->assertRedirect(route('chat.show', $room))->assertSessionHas('success');
 
         $this->assertDatabaseHas('chat_messages', ['chat_room_id' => $room->id, 'body' => '送信したメッセージ']);
+        $this->assertDatabaseCount('notifications', 0);
+        QueuedNotificationDeliveryTest::bridgeNotificationFake();
+        QueuedNotificationDeliveryTest::assertOneJobFailure(
+            QueuedNotificationDeliveryTest::drain(), 'DeliverNotificationJob', RuntimeException::class
+        );
         $this->assertDatabaseMissing('notifications', ['notifiable_id' => $first->id]);
         $this->assertDatabaseHas('notifications', ['notifiable_id' => $other->id]);
         Notification::assertSentToTimes($first, BusinessNotificationMail::class, 1);
@@ -113,8 +119,8 @@ final class NotificationFailureIsolationTest extends TestCase
             throw $broadcast;
         });
         DB::connection()->beforeExecuting(static function (string $sql): void {
-            if (str_starts_with($sql, 'insert into `notifications`')) {
-                throw new RuntimeException('notification insert failed');
+            if (str_starts_with($sql, 'insert into `jobs`')) {
+                throw new RuntimeException('notification enqueue failed');
             }
         });
         Log::partialMock()->shouldReceive('warning')->andThrow(new RuntimeException('log unavailable'));
@@ -125,6 +131,7 @@ final class NotificationFailureIsolationTest extends TestCase
         } catch (RuntimeException $actual) {
             $this->assertSame($broadcast, $actual);
         }
+        $this->assertDatabaseHas('notification_dispatches', ['enqueued_at' => null]);
         $this->assertDatabaseHas('chat_messages', ['chat_room_id' => $room->id, 'body' => 'Broadcast確認']);
     }
 
