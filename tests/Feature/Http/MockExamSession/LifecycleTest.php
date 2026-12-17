@@ -14,6 +14,7 @@ use App\Models\MockExamQuestion;
 use App\Models\MockExamSession;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class LifecycleTest extends TestCase
@@ -192,14 +193,22 @@ class LifecycleTest extends TestCase
             ->assertStatus(409);
     }
 
-    public function test_destroy_cancels_not_started_session(): void
+    #[DataProvider('cancelTermCases')]
+    public function test_destroy_cancels_not_started_session(int $otherActiveSessions, TermType $expectedTerm): void
     {
         $student = User::factory()->student()->create();
         $enrollment = Enrollment::factory()->for($student)->learning()->mockPractice()->create();
+        $exam = MockExam::factory()->forCertification($enrollment->certification)->published()->create();
         $session = MockExamSession::factory()
-            ->forUser($student)
             ->forEnrollment($enrollment)
+            ->forMockExam($exam)
             ->notStarted()
+            ->create();
+        MockExamSession::factory()
+            ->forEnrollment($enrollment)
+            ->for(MockExam::factory()->forCertification($enrollment->certification)->published())
+            ->inProgress()
+            ->count($otherActiveSessions)
             ->create();
 
         $this->actingAs($student)
@@ -209,8 +218,23 @@ class LifecycleTest extends TestCase
         $session->refresh();
         $this->assertSame(MockExamSessionStatus::Canceled, $session->status);
         $this->assertNotNull($session->canceled_at);
-        // TermJudgementService が basic_learning に戻る(他に進行中 mock がない場合)
-        $this->assertSame(TermType::BasicLearning, $enrollment->refresh()->current_term);
+        $this->assertSame($expectedTerm, $enrollment->refresh()->current_term);
+
+        $this->get(route('dashboard.index'))
+            ->assertOk()
+            ->assertSeeText($expectedTerm->label());
+
+        $this->get(route('enrollments.show', $enrollment))
+            ->assertOk()
+            ->assertSeeText('現在ターム: '.$expectedTerm->label());
+    }
+
+    public static function cancelTermCases(): array
+    {
+        return [
+            'no other active session' => [0, TermType::BasicLearning],
+            'another active session remains' => [1, TermType::MockPractice],
+        ];
     }
 
     public function test_destroy_rejects_in_progress_session(): void

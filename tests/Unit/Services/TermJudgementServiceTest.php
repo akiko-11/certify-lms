@@ -90,6 +90,19 @@ class TermJudgementServiceTest extends TestCase
         $this->assertSame(TermType::MockPractice, $term);
     }
 
+    public function test_ignores_active_sessions_from_another_enrollment_for_the_same_student(): void
+    {
+        $enrollment = Enrollment::factory()->mockPractice()->create();
+        $otherEnrollment = Enrollment::factory()->for($enrollment->user)->create();
+        $otherExam = MockExam::factory()->forCertification($otherEnrollment->certification)->create();
+        MockExamSession::factory()->forEnrollment($otherEnrollment)->forMockExam($otherExam)->inProgress()->create();
+
+        $term = $this->service->recalculate($enrollment);
+
+        $this->assertSame(TermType::BasicLearning, $term);
+        $this->assertSame(TermType::BasicLearning, $enrollment->refresh()->current_term);
+    }
+
     public function test_does_not_update_when_current_term_already_matches(): void
     {
         $enrollment = Enrollment::factory()->create(['current_term' => TermType::BasicLearning->value]);
