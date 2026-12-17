@@ -66,7 +66,7 @@ final class QueuedNotificationDeliveryTest extends TestCase
                     $job->delete();
                 }
             } catch (Throwable $failure) {
-                $job->release(30);
+                $job->release(config('notification_delivery.backoff.0'));
                 $failures[] = $failure;
             }
         }

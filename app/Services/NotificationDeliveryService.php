@@ -130,8 +130,7 @@ final class NotificationDeliveryService
         $now = now('Asia/Tokyo');
         $scheduled = Carbon::parse($request->context['scheduled_at'], 'Asia/Tokyo');
 
-        return $scheduled->lessThanOrEqualTo($now)
-            || ($request->type === NotificationType::MeetingReminderEve && $scheduled->isSameDay($now));
+        return $scheduled->lessThanOrEqualTo($now);
     }
 
     private function eligibleRecipient(NotificationDispatch $request, string $recipientId, Announcement|ChatMessage|Meeting|QaReply $source): ?User

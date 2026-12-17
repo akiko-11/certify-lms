@@ -56,14 +56,23 @@ final class QueuedMeetingReminderTest extends TestCase
         $this->assertSame([], QueuedNotificationDeliveryTest::drain('meeting-reminders'));
         $this->assertDatabaseCount('notifications', $send ? 2 : 0);
         $this->assertDatabaseCount('notification_mail_claims', $send ? 2 : 0);
+        $messages = Mail::getSymfonyTransport()->messages();
+        $this->assertCount($send ? 2 : 0, $messages);
+        if ($send && $type === NotificationType::MeetingReminderEve) {
+            foreach ($messages as $message) {
+                $mail = $message->getOriginalMessage();
+                $this->assertSame('【Certify LMS】前日リマインド: 12月11日(金) 10:00', $mail->getSubject());
+                $this->assertStringNotContainsString('明日', $mail->getTextBody());
+            }
+        }
     }
 
     #[TestWith(['one_hour_before', '2026-12-10 19:00:00'])]
-    #[TestWith(['eve', '2026-12-11 00:00:00'])]
+    #[TestWith(['eve', '2026-12-11 10:00:00'])]
     public function test_deadline_is_rechecked_after_sending_claim_update(string $window, string $deadline): void
     {
         $this->travelTo(Carbon::parse('2026-12-10 18:00:00', 'Asia/Tokyo'));
-        Meeting::factory()->create(['scheduled_at' => $window === 'eve' ? '2026-12-11 10:00:00' : $deadline]);
+        Meeting::factory()->create(['scheduled_at' => $deadline]);
         $this->artisan('notifications:send-meeting-reminders', ['--window' => $window])->assertSuccessful();
         $crossed = false;
         DB::connection()->beforeExecuting(function (string $sql, array $bindings) use (&$crossed, $deadline): void {
@@ -107,7 +116,13 @@ final class QueuedMeetingReminderTest extends TestCase
             'hourly before start' => [$hour, '2026-12-10 18:59:59', null, true],
             'hourly at start' => [$hour, '2026-12-10 19:00:00', null, false],
             'eve before midnight' => [$eve, '2026-12-10 23:59:59', null, true],
-            'eve at midnight' => [$eve, '2026-12-11 00:00:00', null, false],
+            'eve at midnight' => [$eve, '2026-12-11 00:00:00', null, true],
+            'eve immediately before start' => [$eve, '2026-12-11 09:59:59', null, true],
+            'eve at start' => [$eve, '2026-12-11 10:00:00', null, false],
+            'eve after start' => [$eve, '2026-12-11 10:00:01', null, false],
+            'hourly after start' => [$hour, '2026-12-10 19:00:01', null, false],
+            'eve canceled on meeting day' => [$eve, '2026-12-11 09:00:00', MeetingStatus::Canceled, false],
+            'eve completed on meeting day' => [$eve, '2026-12-11 09:00:00', MeetingStatus::Completed, false],
             'canceled' => [$hour, '2026-12-10 18:01:00', MeetingStatus::Canceled, false],
             'completed' => [$hour, '2026-12-10 18:01:00', MeetingStatus::Completed, false],
         ];

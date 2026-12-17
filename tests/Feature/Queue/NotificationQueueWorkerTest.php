@@ -86,7 +86,7 @@ final class NotificationQueueWorkerTest extends TestCase
     public function test_worker_backoff_failure_and_retry_preserve_the_in_app_notification(): void
     {
         $this->reply();
-        foreach ([30, 120, 300] as $index => $delay) {
+        foreach ([10, 30, 60] as $index => $delay) {
             $this->runWorker(mode: 'prepare-failure');
             $job = DB::table('jobs')->sole();
             $this->assertSame($index + 1, $job->attempts);
