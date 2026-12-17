@@ -175,6 +175,11 @@ class LifecycleTest extends TestCase
         $this->assertTrue($session->pass);
         // 提出により実践ターム継続(submitted/graded は mock_practice 判定対象)
         $this->assertSame(TermType::MockPractice, $enrollment->refresh()->current_term);
+
+        $this->get(route('mock-exam-sessions.show', $session))
+            ->assertOk()
+            ->assertSeeText('75%')
+            ->assertSeeText('合格点 突破');
     }
 
     public function test_submit_rejects_when_not_in_progress(): void
