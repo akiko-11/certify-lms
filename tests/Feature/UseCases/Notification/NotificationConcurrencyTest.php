@@ -160,8 +160,9 @@ final class NotificationConcurrencyTest extends TestCase
         Log::spy();
         $student = User::factory()->student()->create();
         $coach = User::factory()->coach()->create();
-        $before = Meeting::factory()->forStudent($student)->forCoach($coach)->create();
-        $after = Meeting::factory()->forStudent($student)->forCoach($coach)->create();
+        $firstSlot = now()->addDay()->startOfHour();
+        $before = Meeting::factory()->forStudent($student)->forCoach($coach)->create(['scheduled_at' => $firstSlot]);
+        $after = Meeting::factory()->forStudent($student)->forCoach($coach)->create(['scheduled_at' => $firstSlot->copy()->addHour()]);
         $delivery = app(NotificationDeliveryService::class);
         $readAll = app(MarkAllAsReadAction::class);
 

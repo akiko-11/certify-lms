@@ -9,7 +9,10 @@ use App\Exceptions\Mentoring\MeetingOutOfAvailabilityException;
 use App\Models\Certification;
 use App\Models\CoachAvailability;
 use App\Models\Meeting;
+use App\Models\User;
 use Carbon\Carbon;
+use Generator;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
 
 /**
@@ -31,26 +34,14 @@ final class MeetingAvailabilityService
     public function slotsForCertification(Certification $certification, Carbon $date): Collection
     {
         $dayStart = $date->copy()->startOfDay();
-        $dayEnd = $date->copy()->endOfDay();
-        $dayOfWeek = $date->dayOfWeek;
-
         $coaches = $certification->coaches()->get();
         if ($coaches->isEmpty()) {
             return collect();
         }
 
-        $coachIds = $coaches->pluck('id')->all();
+        $availabilities = $this->availabilitiesForDay($coaches, $date);
 
-        $availabilities = CoachAvailability::query()
-            ->whereIn('coach_id', $coachIds)
-            ->where('day_of_week', $dayOfWeek)
-            ->where('is_active', true)
-            ->get();
-
-        $existingMeetings = Meeting::query()
-            ->whereIn('coach_id', $coachIds)
-            ->whereBetween('scheduled_at', [$dayStart, $dayEnd])
-            ->whereIn('status', [MeetingStatus::Reserved->value, MeetingStatus::Completed->value])
+        $existingMeetings = $this->occupiedMeetings($coaches, $dayStart, $dayStart->copy()->addDay())
             ->get(['coach_id', 'scheduled_at']);
 
         // 予約済スロットを (coach_id => Set<H:i>) で索引化
@@ -62,19 +53,13 @@ final class MeetingAvailabilityService
         $slotCounts = [];
 
         foreach ($availabilities as $availability) {
-            $slot = Carbon::parse($date->format('Y-m-d').' '.$availability->start_time);
-            $end = Carbon::parse($date->format('Y-m-d').' '.$availability->end_time);
-
-            while ($slot->copy()->addHour() <= $end) {
+            foreach ($this->slotStarts($availability, $date) as $slot) {
                 $slotKey = $slot->format('H:i');
-                $coachId = $availability->coach_id;
-                $booked = $bookedByCoach[$coachId] ?? [];
+                $booked = $bookedByCoach[$availability->coach_id] ?? [];
 
                 if (! in_array($slotKey, $booked, true)) {
                     $slotCounts[$slotKey] = ($slotCounts[$slotKey] ?? 0) + 1;
                 }
-
-                $slot->addHour();
             }
         }
 
@@ -92,21 +77,85 @@ final class MeetingAvailabilityService
     }
 
     /**
-     * 指定 scheduled_at が certification 担当コーチ集合の有効枠内かを検証する。
-     * 枠外なら MeetingOutOfAvailabilityException を throw する。
+     * 希望時刻に有効な60分枠を持つ担当コーチを返す。予約による空き状況は別途判定する。
+     *
+     * @return Collection<int, User>
      *
      * @throws MeetingOutOfAvailabilityException
      */
-    public function validateSlot(Certification $certification, Carbon $scheduledAt): void
+    public function validateSlot(Certification $certification, Carbon $scheduledAt): Collection
     {
-        $slots = $this->slotsForCertification($certification, $scheduledAt->copy()->startOfDay());
+        $coaches = $certification->coaches()->get();
+        $eligible = [];
 
-        $matched = $slots->contains(
-            fn (array $slot) => $slot['slot_start']->equalTo($scheduledAt) && $slot['available_coach_count'] > 0,
-        );
+        foreach ($this->availabilitiesForDay($coaches, $scheduledAt) as $availability) {
+            foreach ($this->slotStarts($availability, $scheduledAt) as $slot) {
+                if ($slot->equalTo($scheduledAt)) {
+                    $eligible[$availability->coach_id] = true;
+                    break;
+                }
+            }
+        }
 
-        if (! $matched) {
+        if ($eligible === []) {
             throw new MeetingOutOfAvailabilityException;
+        }
+
+        return $coaches->filter(fn (User $coach) => isset($eligible[$coach->id]))->values();
+    }
+
+    /**
+     * @param Collection<int, User> $coaches
+     *
+     * @return Collection<int, User>
+     */
+    public function availableCoaches(Collection $coaches, Carbon $scheduledAt): Collection
+    {
+        $minuteStart = $scheduledAt->copy()->startOfMinute();
+        $bookedCoachIds = $this->occupiedMeetings($coaches, $minuteStart, $minuteStart->copy()->addMinute())
+            ->pluck('coach_id');
+
+        return $coaches->whereNotInStrict('id', $bookedCoachIds)->values();
+    }
+
+    /**
+     * @param Collection<int, User> $coaches
+     *
+     * @return Builder<Meeting>
+     */
+    private function occupiedMeetings(Collection $coaches, Carbon $start, Carbon $end): Builder
+    {
+        return Meeting::query()
+            ->whereIn('coach_id', $coaches->pluck('id'))
+            ->whereIn('status', [MeetingStatus::Reserved->value, MeetingStatus::Completed->value])
+            ->where('scheduled_at', '>=', $start)
+            ->where('scheduled_at', '<', $end);
+    }
+
+    /**
+     * @param Collection<int, User> $coaches
+     *
+     * @return Collection<int, CoachAvailability>
+     */
+    private function availabilitiesForDay(Collection $coaches, Carbon $date): Collection
+    {
+        return CoachAvailability::query()
+            ->whereIn('coach_id', $coaches->pluck('id'))
+            ->where('day_of_week', $date->dayOfWeek)
+            ->where('is_active', true)
+            ->get();
+    }
+
+    /** @return Generator<int, Carbon> */
+    private function slotStarts(CoachAvailability $availability, Carbon $date): Generator
+    {
+        $day = $date->toDateString();
+        $start = Carbon::parse($day.' '.$availability->start_time);
+        $end = Carbon::parse($day.' '.$availability->end_time);
+
+        while (($next = $start->copy()->addHour()) <= $end) {
+            yield $start;
+            $start = $next;
         }
     }
 }

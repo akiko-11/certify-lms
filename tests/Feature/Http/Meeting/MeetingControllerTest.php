@@ -14,8 +14,15 @@ use App\Models\MeetingQuotaTransaction;
 use App\Models\User;
 use App\Services\MeetingQuotaService;
 use Carbon\Carbon;
+use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Database\Events\TransactionBeginning;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
 class MeetingControllerTest extends TestCase
@@ -257,11 +264,10 @@ class MeetingControllerTest extends TestCase
         $response->assertForbidden();
     }
 
-    public function test_store_blocks_double_booking_for_same_coach_and_slot(): void
+    #[TestWith([0])]
+    #[TestWith([30])]
+    public function test_store_rebooks_canceled_slot_and_preserves_history(int $canceledSeconds): void
     {
-        // Arrange: 予約可能コンテキスト + 同コーチ・同時刻に canceled 面談を 1 件先在させる。
-        // canceled は候補抽出(予約済コーチ除外)をすり抜けるが、(coach_id, scheduled_at) UNIQUE は
-        // status を問わず効くため、並行を起こさず決定論的に二重予約の衝突を再現できる。
         $student = User::factory()->student()->inProgress()->create(['max_meetings' => 3]);
         $otherStudent = User::factory()->student()->create();
         $admin = User::factory()->admin()->create();
@@ -274,11 +280,10 @@ class MeetingControllerTest extends TestCase
         $enrollment = Enrollment::factory()->for($student, 'user')->for($certification)->learning()->create();
         $scheduledAt = now()->startOfDay()->next(Carbon::MONDAY)->setTime(10, 0); // 次の月曜 10:00(未来)
 
-        Meeting::factory()->canceled()->forCoach($coach)->forStudent($otherStudent)->create([
-            'scheduled_at' => $scheduledAt,
+        $canceled = Meeting::factory()->canceled()->forCoach($coach)->forStudent($otherStudent)->create([
+            'scheduled_at' => $scheduledAt->copy()->addSeconds($canceledSeconds),
         ]);
 
-        // Act
         $response = $this->actingAs($student)
             ->from(route('meetings.create', $enrollment))
             ->post(route('meetings.store', $enrollment), [
@@ -286,14 +291,337 @@ class MeetingControllerTest extends TestCase
                 'topic' => '相談したい',
             ]);
 
-        // Assert: 二重予約は成立せず、新規 reserved は作られない(canceled の 1 件のみが残る)
-        $response->assertRedirect();
-        $response->assertSessionHas('error');
-        $this->assertSame(
-            0,
-            Meeting::query()->where('status', MeetingStatus::Reserved->value)->count(),
-            '同コーチ・同時刻の二重予約は (coach_id, scheduled_at) UNIQUE で阻止されるはず',
-        );
+        $reserved = Meeting::query()->where('status', MeetingStatus::Reserved->value)->sole();
+        $response->assertRedirect(route('meetings.show', $reserved));
+        $response->assertSessionHas('success', '面談を予約しました。');
+        $this->assertSame($student->id, $reserved->student_id);
+        $this->assertSame($coach->id, $reserved->coach_id);
+        $this->assertTrue($reserved->scheduled_at->equalTo($scheduledAt));
+        $this->assertSame(MeetingStatus::Canceled, $canceled->refresh()->status);
+        $this->assertTrue($canceled->scheduled_at->equalTo($scheduledAt->copy()->addSeconds($canceledSeconds)));
+        $this->assertDatabaseCount('meeting_quota_transactions', 1);
+        $this->assertDatabaseHas('meeting_quota_transactions', [
+            'id' => $reserved->meeting_quota_transaction_id,
+            'user_id' => $student->id,
+            'related_meeting_id' => $reserved->id,
+            'type' => MeetingQuotaTransactionType::Consumed->value,
+            'amount' => -1,
+        ]);
+    }
+
+    public function test_store_reports_full_slot_as_conflict_for_json_and_html(): void
+    {
+        $student = User::factory()->student()->inProgress()->create(['max_meetings' => 1]);
+        $coach = User::factory()->coach()->inProgress()->create();
+        $certification = Certification::factory()->published()->create();
+        $this->attachCoach($certification, $coach, User::factory()->admin()->create());
+        CoachAvailability::factory()->forCoach($coach)->onDay(1)->timeRange('09:00:00', '11:00:00')->create();
+        $enrollment = Enrollment::factory()->for($student, 'user')->for($certification)->learning()->create();
+        $scheduledAt = now()->startOfDay()->next(Carbon::MONDAY)->setTime(10, 0);
+        Meeting::factory()->forCoach($coach)->create(['scheduled_at' => $scheduledAt]);
+        $data = ['scheduled_at' => $scheduledAt->format('Y-m-d\TH:i:s'), 'topic' => '相談したい'];
+        $store = route('meetings.store', $enrollment);
+        $create = route('meetings.create', $enrollment);
+        $message = '指定された時刻には空きコーチがいません。別の時刻をお選びください。';
+
+        $this->actingAs($student)->postJson($store, $data)
+            ->assertConflict()->assertJsonPath('message', $message);
+        $this->from($create)->post($store, $data)
+            ->assertRedirect($create)->assertSessionHas('error', $message);
+
+        $this->assertDatabaseCount('meetings', 1);
+        $this->assertDatabaseCount('meeting_quota_transactions', 0);
+        $this->assertDatabaseCount('notification_dispatches', 0);
+        $this->assertDatabaseCount('jobs', 0);
+        $this->assertDatabaseCount('notifications', 0);
+        $this->assertDatabaseCount('notification_mail_claims', 0);
+    }
+
+    public function test_store_reports_outside_availability_and_no_assigned_coach_as_unprocessable(): void
+    {
+        $student = User::factory()->student()->inProgress()->create(['max_meetings' => 1]);
+        $certification = Certification::factory()->published()->create();
+        $enrollment = Enrollment::factory()->for($student, 'user')->for($certification)->learning()->create();
+        $scheduledAt = now()->startOfDay()->next(Carbon::MONDAY)->setTime(10, 0);
+        $data = ['scheduled_at' => $scheduledAt->format('Y-m-d\TH:i:s'), 'topic' => '相談したい'];
+        $store = route('meetings.store', $enrollment);
+        $message = '指定された時刻は面談可能時間外です。別の時刻をお選びください。';
+
+        $this->actingAs($student)->postJson($store, $data)
+            ->assertUnprocessable()->assertJsonPath('message', $message);
+
+        $coach = User::factory()->coach()->inProgress()->create();
+        $this->attachCoach($certification, $coach, User::factory()->admin()->create());
+        CoachAvailability::factory()->forCoach($coach)->onDay(1)->timeRange('09:00:00', '10:59:00')->create();
+
+        $this->postJson($store, $data)->assertUnprocessable()->assertJsonPath('message', $message);
+        $this->assertDatabaseCount('meetings', 0);
+    }
+
+    #[TestWith(['transaction beginning', false])]
+    #[TestWith(['meeting INSERT', false])]
+    #[TestWith(['quota link UPDATE', true])]
+    #[TestWith(['dispatch INSERT', false])]
+    public function test_store_rejects_a_slot_that_starts_during_booking(string $checkpoint, bool $html): void
+    {
+        $coach = User::factory()->coach()->inProgress()->create();
+        [$enrollment, $slot] = $this->bookingForCoaches($coach);
+        $student = $enrollment->user;
+        $expiredAt = $slot->copy()->addSeconds($checkpoint === 'transaction beginning' ? 0 : 1);
+        $clockAdvanced = false;
+        $advanceClock = function () use ($expiredAt, &$clockAdvanced): void {
+            if (! $clockAdvanced) {
+                $clockAdvanced = true;
+                $this->travelTo($expiredAt);
+            }
+        };
+
+        if ($checkpoint === 'transaction beginning') {
+            Event::listen(TransactionBeginning::class, $advanceClock);
+        } else {
+            DB::listen(static function (QueryExecuted $query) use ($checkpoint, $advanceClock): void {
+                $prefix = match ($checkpoint) {
+                    'meeting INSERT' => 'insert into `meetings` ',
+                    'dispatch INSERT' => 'insert into `notification_dispatches` ',
+                    default => 'update `meetings` set `meeting_quota_transaction_id`',
+                };
+                if (str_starts_with($query->sql, $prefix)) {
+                    $advanceClock();
+                }
+            });
+        }
+
+        $data = ['scheduled_at' => $slot->format('Y-m-d\TH:i:s'), 'topic' => '相談したい'];
+        $store = route('meetings.store', $enrollment);
+        $create = route('meetings.create', $enrollment);
+        $message = '指定された時刻は面談可能時間外です。別の時刻をお選びください。';
+        $this->travelTo($slot->copy()->subSecond());
+        try {
+            $this->actingAs($student);
+            if ($html) {
+                $this->from($create)->post($store, $data)
+                    ->assertRedirect($create)->assertSessionHas('error', $message);
+            } else {
+                $this->postJson($store, $data)->assertUnprocessable()->assertJsonPath('message', $message);
+            }
+            $this->assertTrue($clockAdvanced);
+            $this->assertDatabaseCount('meetings', 0);
+            $this->assertDatabaseCount('meeting_quota_transactions', 0);
+            $this->assertSame(1, app(MeetingQuotaService::class)->remaining($student));
+            $this->assertDatabaseCount('notification_dispatches', 0);
+            $this->assertDatabaseCount('jobs', 0);
+            $this->assertDatabaseCount('notifications', 0);
+            $this->assertDatabaseCount('notification_mail_claims', 0);
+            $this->assertCount(0, Mail::mailer('array')->getSymfonyTransport()->messages());
+        } finally {
+            $this->travelBack();
+        }
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_store_prioritizes_expiry_after_reading_quota_or_occupied_slots(bool $quotaShort): void
+    {
+        $coach = User::factory()->coach()->inProgress()->create();
+        [$enrollment, $slot] = $this->bookingForCoaches($coach);
+        $student = $enrollment->user;
+        if ($quotaShort) {
+            $student->update(['max_meetings' => 0]);
+        } else {
+            Meeting::factory()->forCoach($coach)->create(['scheduled_at' => $slot]);
+        }
+        $inserts = 0;
+        DB::connection()->beforeExecuting(static function (string $sql) use (&$inserts): void {
+            if (str_starts_with($sql, 'insert into `meetings` ')) {
+                $inserts++;
+            }
+        });
+        $read = $quotaShort
+            ? 'select sum(`amount`) as aggregate from `meeting_quota_transactions` '
+            : 'select `coach_id` from `meetings` ';
+        $clockAdvanced = false;
+        DB::listen(function (QueryExecuted $query) use ($read, $slot, &$clockAdvanced): void {
+            if (! $clockAdvanced && str_starts_with($query->sql, $read)) {
+                $clockAdvanced = true;
+                $this->travelTo($slot->copy()->addSecond());
+            }
+        });
+
+        $this->travelTo($slot->copy()->subSecond());
+        try {
+            $this->actingAs($student)->postJson(route('meetings.store', $enrollment), [
+                'scheduled_at' => $slot->format('Y-m-d\TH:i:s'),
+                'topic' => '相談したい',
+            ])->assertUnprocessable()->assertJsonPath('message', '指定された時刻は面談可能時間外です。別の時刻をお選びください。');
+
+            $this->assertTrue($clockAdvanced);
+            $this->assertSame(0, $inserts);
+            $this->assertDatabaseCount('meetings', $quotaShort ? 0 : 1);
+            $this->assertDatabaseCount('meeting_quota_transactions', 0);
+            $this->assertSame($quotaShort ? 0 : 1, app(MeetingQuotaService::class)->remaining($student));
+            $this->assertDatabaseCount('notification_dispatches', 0);
+            $this->assertDatabaseCount('jobs', 0);
+            $this->assertDatabaseCount('notifications', 0);
+            $this->assertDatabaseCount('notification_mail_claims', 0);
+            $this->assertCount(0, Mail::mailer('array')->getSymfonyTransport()->messages());
+        } finally {
+            $this->travelBack();
+        }
+    }
+
+    #[TestWith([false])]
+    #[TestWith([true])]
+    public function test_store_reports_expiry_or_quota_shortage_from_quota_consumption(bool $expires): void
+    {
+        $coach = User::factory()->coach()->inProgress()->create();
+        [$enrollment, $slot] = $this->bookingForCoaches($coach);
+        $student = $enrollment->user;
+        $inserted = false;
+        $quotaReadAfterInsert = false;
+        DB::listen(function (QueryExecuted $query) use ($student, $slot, $expires, &$inserted, &$quotaReadAfterInsert): void {
+            if (str_starts_with($query->sql, 'insert into `meetings` ')) {
+                $inserted = true;
+                MeetingQuotaTransaction::create([
+                    'user_id' => $student->id,
+                    'type' => MeetingQuotaTransactionType::Consumed,
+                    'amount' => -1,
+                    'occurred_at' => now(),
+                ]);
+            }
+            if ($inserted && ! $quotaReadAfterInsert && str_starts_with($query->sql, 'select sum(`amount`) as aggregate from `meeting_quota_transactions` ')) {
+                $quotaReadAfterInsert = true;
+                if ($expires) {
+                    $this->travelTo($slot->copy()->addSecond());
+                }
+            }
+        });
+
+        $this->travelTo($slot->copy()->subSecond());
+        try {
+            $response = $this->actingAs($student)->postJson(route('meetings.store', $enrollment), [
+                'scheduled_at' => $slot->format('Y-m-d\TH:i:s'),
+                'topic' => '相談したい',
+            ]);
+            if ($expires) {
+                $response->assertUnprocessable()->assertJsonPath('message', '指定された時刻は面談可能時間外です。別の時刻をお選びください。');
+            } else {
+                $response->assertConflict()->assertJsonPath('message', '面談回数が不足しています。追加面談を購入するか、管理者にお問い合わせください。');
+            }
+
+            $this->assertTrue($quotaReadAfterInsert);
+            $this->assertDatabaseCount('meetings', 0);
+            $this->assertDatabaseCount('meeting_quota_transactions', 0);
+            $this->assertSame(1, app(MeetingQuotaService::class)->remaining($student));
+            $this->assertDatabaseCount('notification_dispatches', 0);
+            $this->assertDatabaseCount('jobs', 0);
+            $this->assertDatabaseCount('notifications', 0);
+            $this->assertDatabaseCount('notification_mail_claims', 0);
+            $this->assertCount(0, Mail::mailer('array')->getSymfonyTransport()->messages());
+        } finally {
+            $this->travelBack();
+        }
+    }
+
+    #[TestWith([MeetingStatus::Reserved])]
+    #[TestWith([MeetingStatus::Completed])]
+    public function test_second_precision_occupied_slot_is_hidden_and_conflicts(MeetingStatus $status): void
+    {
+        $coach = User::factory()->coach()->inProgress()->create();
+        [$enrollment, $slot] = $this->bookingForCoaches($coach);
+        Meeting::factory()->forCoach($coach)->create([
+            'scheduled_at' => $slot->copy()->addSeconds(30),
+            'status' => $status,
+        ]);
+
+        $this->actingAs($enrollment->user)
+            ->getJson(route('meetings.availability', [$enrollment, 'date' => $slot->toDateString()]))
+            ->assertOk()->assertJsonCount(1, 'slots')
+            ->assertJsonPath('slots.0.slot_start', $slot->copy()->subHour()->toIso8601String());
+
+        $this->postJson(route('meetings.store', $enrollment), [
+            'scheduled_at' => $slot->format('Y-m-d\TH:i:s'),
+            'topic' => '相談したい',
+        ])->assertConflict()->assertJsonPath('message', '指定された時刻には空きコーチがいません。別の時刻をお選びください。');
+
+        $this->assertDatabaseCount('meetings', 1);
+        $this->assertDatabaseCount('meeting_quota_transactions', 0);
+        $this->assertDatabaseCount('notification_dispatches', 0);
+        $this->assertDatabaseCount('jobs', 0);
+        $this->assertDatabaseCount('notifications', 0);
+        $this->assertDatabaseCount('notification_mail_claims', 0);
+    }
+
+    public function test_second_precision_booking_excludes_only_the_occupied_coach(): void
+    {
+        $occupied = User::factory()->coach()->inProgress()->create();
+        $available = User::factory()->coach()->inProgress()->create();
+        [$enrollment, $slot] = $this->bookingForCoaches($occupied, $available);
+        Meeting::factory()->reserved()->forCoach($occupied)->create(['scheduled_at' => $slot->copy()->addSeconds(30)]);
+        Meeting::factory()->completed()->forCoach($available)->create(['scheduled_at' => now()->subDay()->startOfHour()]);
+
+        $this->actingAs($enrollment->user)
+            ->getJson(route('meetings.availability', [$enrollment, 'date' => $slot->toDateString()]))
+            ->assertOk()->assertJsonPath('slots.1.available_coach_count', 1);
+
+        $response = $this->postJson(route('meetings.store', $enrollment), [
+            'scheduled_at' => $slot->format('Y-m-d\TH:i:s'),
+            'topic' => '相談したい',
+        ]);
+        $meeting = Meeting::query()->where('student_id', $enrollment->user_id)->sole();
+        $response->assertRedirect(route('meetings.show', $meeting));
+        $this->assertSame($available->id, $meeting->coach_id);
+        $this->assertTrue($meeting->scheduled_at->equalTo($slot));
+    }
+
+    /** @return array{Enrollment, Carbon} */
+    private function bookingForCoaches(User ...$coaches): array
+    {
+        $student = User::factory()->student()->inProgress()->create(['max_meetings' => 1]);
+        $admin = User::factory()->admin()->create();
+        $certification = Certification::factory()->published()->create();
+        foreach ($coaches as $coach) {
+            $this->attachCoach($certification, $coach, $admin);
+            CoachAvailability::factory()->forCoach($coach)->onDay(1)->timeRange('09:00:00', '11:00:00')->create();
+        }
+        $enrollment = Enrollment::factory()->for($student, 'user')->for($certification)->learning()->create();
+
+        return [$enrollment, now()->startOfDay()->next(Carbon::MONDAY)->setTime(10, 0)];
+    }
+
+    public function test_store_propagates_a_primary_key_collision_without_reselecting(): void
+    {
+        $student = User::factory()->student()->inProgress()->create(['max_meetings' => 1]);
+        $coach = User::factory()->coach()->inProgress()->create();
+        $certification = Certification::factory()->published()->create();
+        $this->attachCoach($certification, $coach, User::factory()->admin()->create());
+        CoachAvailability::factory()->forCoach($coach)->onDay(1)->timeRange('09:00:00', '11:00:00')->create();
+        $enrollment = Enrollment::factory()->for($student, 'user')->for($certification)->learning()->create();
+        $scheduledAt = now()->startOfDay()->next(Carbon::MONDAY)->setTime(10, 0);
+        $existing = Meeting::factory()->forCoach($coach)->create(['scheduled_at' => $scheduledAt->copy()->subHour()]);
+        $inserts = 0;
+        Meeting::creating(function (Meeting $attempt) use ($existing, &$inserts): void {
+            $inserts++;
+            $attempt->id = $existing->id;
+        });
+
+        $this->withoutExceptionHandling();
+        try {
+            $this->actingAs($student)->postJson(route('meetings.store', $enrollment), [
+                'scheduled_at' => $scheduledAt->format('Y-m-d\TH:i:s'),
+                'topic' => '相談したい',
+            ]);
+            $this->fail('Expected the primary-key violation to propagate.');
+        } catch (UniqueConstraintViolationException $exception) {
+            $this->assertSame(1062, (int) $exception->errorInfo[1]);
+            $this->assertStringContainsString('PRIMARY', $exception->errorInfo[2]);
+        }
+
+        $this->assertSame(1, $inserts);
+        $this->assertDatabaseCount('meetings', 1);
+        $this->assertDatabaseCount('meeting_quota_transactions', 0);
+        $this->assertDatabaseCount('notification_dispatches', 0);
+        $this->assertDatabaseCount('jobs', 0);
+        $this->assertDatabaseCount('notifications', 0);
     }
 
     public function test_cancel_refunds_meeting_quota(): void

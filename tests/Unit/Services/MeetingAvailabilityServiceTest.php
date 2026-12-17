@@ -122,4 +122,49 @@ class MeetingAvailabilityServiceTest extends TestCase
         app(MeetingAvailabilityService::class)->validateSlot($certification, Carbon::parse('2026-06-01 09:00:00'));
         $this->addToAssertionCount(1);
     }
+
+    public function test_booking_candidates_match_each_coachs_60_minute_slot_grid(): void
+    {
+        $certification = Certification::factory()->published()->create();
+        $eligible = User::factory()->coach()->create();
+        $offset = User::factory()->coach()->create();
+        $tooShort = User::factory()->coach()->create();
+        $unassigned = User::factory()->coach()->create();
+        foreach ([$eligible, $offset, $tooShort] as $coach) {
+            $this->attachCoach($certification, $coach);
+        }
+        CoachAvailability::factory()->forCoach($eligible)->onDay(1)->timeRange('09:00:00', '11:00:00')->create();
+        CoachAvailability::factory()->forCoach($offset)->onDay(1)->timeRange('09:30:00', '12:30:00')->create();
+        CoachAvailability::factory()->forCoach($tooShort)->onDay(1)->timeRange('09:00:00', '10:59:00')->create();
+        CoachAvailability::factory()->forCoach($unassigned)->onDay(1)->timeRange('09:00:00', '11:00:00')->create();
+
+        $scheduledAt = Carbon::parse('2026-06-01 10:00:00');
+        $service = app(MeetingAvailabilityService::class);
+        $candidates = $service->validateSlot($certification, $scheduledAt);
+        $this->assertSame([$eligible->id], $candidates->modelKeys());
+        $this->assertSame([$eligible->id], $service->availableCoaches($candidates, $scheduledAt)->modelKeys());
+
+        Meeting::factory()->completed()->forCoach($eligible)->create(['scheduled_at' => $scheduledAt]);
+        $this->assertSame([$eligible->id], $service->validateSlot($certification, $scheduledAt)->modelKeys());
+        $this->assertTrue($service->availableCoaches($candidates, $scheduledAt)->isEmpty());
+    }
+
+    public function test_bookings_outside_the_requested_minute_do_not_block_the_coach(): void
+    {
+        $certification = Certification::factory()->published()->create();
+        $coach = User::factory()->coach()->create();
+        $this->attachCoach($certification, $coach);
+        CoachAvailability::factory()->forCoach($coach)->onDay(1)->timeRange('09:00:00', '11:00:00')->create();
+
+        $slot = Carbon::parse('2026-06-01 10:00:00');
+        $factory = Meeting::factory()->forCoach($coach);
+        $factory->create(['scheduled_at' => $slot->copy()->subSecond()]);
+        $factory->create(['scheduled_at' => $slot->copy()->addMinute()]);
+        $factory->create(['scheduled_at' => $slot->copy()->addDay()->addSeconds(30)]);
+
+        $service = app(MeetingAvailabilityService::class);
+        $this->assertSame([$coach->id], $service->availableCoaches($service->validateSlot($certification, $slot), $slot)->modelKeys());
+        $this->assertSame(1, $service->slotsForCertification($certification, $slot)
+            ->firstWhere('slot_start', $slot)['available_coach_count']);
+    }
 }
