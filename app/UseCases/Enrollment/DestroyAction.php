@@ -4,11 +4,11 @@ declare(strict_types=1);
 
 namespace App\UseCases\Enrollment;
 
+use App\Cache\AdminDashboardCache;
 use App\Enums\EnrollmentStatus;
 use App\Exceptions\Enrollment\EnrollmentInvalidTransitionException;
 use App\Models\Enrollment;
 use App\Services\DefaultEnrollmentService;
-use Illuminate\Support\Facades\DB;
 
 /**
  * 受講生による受講解除(SoftDelete) Action。learning 状態の Enrollment のみ削除可。
@@ -20,6 +20,7 @@ final class DestroyAction
 {
     public function __construct(
         private readonly DefaultEnrollmentService $defaultEnrollmentService,
+        private readonly AdminDashboardCache $dashboardCache,
     ) {}
 
     /**
@@ -27,8 +28,8 @@ final class DestroyAction
      */
     public function __invoke(Enrollment $enrollment): void
     {
-        DB::transaction(function () use ($enrollment): void {
-            $current = Enrollment::query()->lockForUpdate()->findOrFail($enrollment->getKey());
+        $enrollment->getConnection()->transaction(function () use ($enrollment): void {
+            $current = $enrollment->newQuery()->lockForUpdate()->findOrFail($enrollment->getKey());
 
             if ($current->status !== EnrollmentStatus::Learning) {
                 throw EnrollmentInvalidTransitionException::forDestroy();
@@ -39,6 +40,8 @@ final class DestroyAction
             $current->goals()->delete();
 
             $this->defaultEnrollmentService->resolveAfterStatusChange($user, $current);
+
+            $this->dashboardCache->invalidateAfterCommit($current->getConnection());
         });
     }
 }
