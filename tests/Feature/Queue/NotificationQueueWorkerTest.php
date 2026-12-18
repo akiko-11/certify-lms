@@ -403,9 +403,8 @@ final class NotificationQueueWorkerTest extends TestCase
         $this->assertSame('array', config('mail.default'));
         $script = <<<'WORKER'
             require 'vendor/autoload.php';
-            $app = require 'bootstrap/app.php';
+            $app = (new class { use Tests\CreatesApplication; })->createApplication();
             $kernel = $app->make(Illuminate\Contracts\Console\Kernel::class);
-            $kernel->bootstrap();
             $db = $app['db']->connection();
             if ($db->selectOne('SELECT DATABASE() AS name')->name !== 'testing' || config('mail.default') !== 'array') {
                 exit(98);
