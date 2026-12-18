@@ -8,6 +8,7 @@ use App\Enums\MeetingStatus;
 use App\Exceptions\Mentoring\MeetingOutOfAvailabilityException;
 use App\Models\Certification;
 use App\Models\CoachAvailability;
+use App\Models\GoogleCredential;
 use App\Models\Meeting;
 use App\Models\User;
 use Carbon\Carbon;
@@ -19,15 +20,15 @@ use Illuminate\Support\Collection;
  * 担当コーチ集合の面談可能時間枠を 60 分単位で展開し、空きスロットを集計する Service。
  *
  * 受講生の予約画面が「該当資格の担当コーチ全員の有効枠 Union」を 1 日単位で取得し、
- * 既存予約済時刻 を除外して各スロットの「予約可能なコーチ数」を返す。受講生にコーチ個別は提示せず、
+ * LMSとGoogleカレンダーの予約済時刻を除外して各スロットの「予約可能なコーチ数」を返す。受講生にコーチ個別は提示せず、
  * 予約確定時にコーチを自動割当する。
  */
 final class MeetingAvailabilityService
 {
+    public function __construct(private readonly GoogleCalendarService $googleCalendar) {}
+
     /**
      * 指定 Certification の担当コーチ集合について、指定日 1 日分の 60 分単位空きスロットを返す。
-     *
-     * 1 リクエストあたり availability 1 クエリ + meetings 1 クエリ で完結させる。
      *
      * @return Collection<int, array{slot_start: Carbon, slot_end: Carbon, available_coach_count: int}>
      */
@@ -49,29 +50,34 @@ final class MeetingAvailabilityService
             ->groupBy('coach_id')
             ->map(fn ($rows) => $rows->map(fn (Meeting $m) => $m->scheduled_at->format('H:i'))->all());
 
-        /** @var array<string, int> $slotCounts スロット開始時刻(H:i) → available coach 数 */
-        $slotCounts = [];
+        $busyByCoach = $this->googleBusyByCoach(
+            $coaches->whereInStrict('id', $availabilities->pluck('coach_id')),
+            $dayStart,
+            $dayStart->copy()->addDay(),
+        );
+        $slotCoaches = [];
 
         foreach ($availabilities as $availability) {
             foreach ($this->slotStarts($availability, $date) as $slot) {
                 $slotKey = $slot->format('H:i');
                 $booked = $bookedByCoach[$availability->coach_id] ?? [];
 
-                if (! in_array($slotKey, $booked, true)) {
-                    $slotCounts[$slotKey] = ($slotCounts[$slotKey] ?? 0) + 1;
+                if (! in_array($slotKey, $booked, true)
+                    && ! $this->overlapsGoogleBusy($slot, $busyByCoach[$availability->coach_id]['periods'])) {
+                    $slotCoaches[$slotKey][$availability->coach_id] = true;
                 }
             }
         }
 
-        ksort($slotCounts);
+        ksort($slotCoaches);
 
-        return collect($slotCounts)->map(function (int $count, string $time) use ($date) {
-            $start = Carbon::parse($date->format('Y-m-d').' '.$time);
+        return collect($slotCoaches)->map(function (array $coachIds, string $time) use ($date) {
+            $start = Carbon::parse($date->format('Y-m-d').' '.$time, $date->getTimezone());
 
             return [
                 'slot_start' => $start,
                 'slot_end' => $start->copy()->addHour(),
-                'available_coach_count' => $count,
+                'available_coach_count' => count($coachIds),
             ];
         })->values();
     }
@@ -120,6 +126,59 @@ final class MeetingAvailabilityService
 
     /**
      * @param Collection<int, User> $coaches
+     * @param array<string, array{account_id: string|null, periods: list<array{start: Carbon, end: Carbon}>}> $previous
+     *
+     * @return array<string, array{account_id: string|null, periods: list<array{start: Carbon, end: Carbon}>}>
+     */
+    public function googleBusyByCoach(Collection $coaches, Carbon $start, Carbon $end, array $previous = []): array
+    {
+        $accounts = $this->googleAccountIds($coaches);
+
+        return $coaches->mapWithKeys(function (User $coach) use ($accounts, $previous, $start, $end): array {
+            $accountId = $accounts[$coach->id] ?? null;
+            $cached = $previous[$coach->id] ?? null;
+            if ($cached !== null && $cached['account_id'] === $accountId) {
+                return [$coach->id => $cached];
+            }
+
+            return [$coach->id => $accountId === null
+                ? ['account_id' => null, 'periods' => []]
+                : $this->googleCalendar->busyPeriods($coach, $accountId, $start, $end)];
+        })->all();
+    }
+
+    /**
+     * @param Collection<int, User> $coaches
+     *
+     * @return array<string, string>
+     */
+    public function googleAccountIds(Collection $coaches): array
+    {
+        if ($coaches->isEmpty()) {
+            return [];
+        }
+
+        return GoogleCredential::query()
+            ->whereIn('user_id', $coaches->pluck('id'))
+            ->pluck('google_account_id', 'user_id')
+            ->all();
+    }
+
+    /** @param list<array{start: Carbon, end: Carbon}> $busyPeriods */
+    public function overlapsGoogleBusy(Carbon $start, array $busyPeriods): bool
+    {
+        $end = $start->copy()->addHour();
+        foreach ($busyPeriods as $period) {
+            if ($start->lt($period['end']) && $end->gt($period['start'])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param Collection<int, User> $coaches
      *
      * @return Builder<Meeting>
      */
@@ -150,8 +209,10 @@ final class MeetingAvailabilityService
     private function slotStarts(CoachAvailability $availability, Carbon $date): Generator
     {
         $day = $date->toDateString();
-        $start = Carbon::parse($day.' '.$availability->start_time);
-        $end = Carbon::parse($day.' '.$availability->end_time);
+        $start = Carbon::parse($day.' '.$availability->start_time, $date->getTimezone());
+        $end = Carbon::parse($day.' '.$availability->end_time, $date->getTimezone());
+        $hour = $start->copy()->startOfHour();
+        $start = $start->equalTo($hour) ? $hour : $hour->addHour();
 
         while (($next = $start->copy()->addHour()) <= $end) {
             yield $start;

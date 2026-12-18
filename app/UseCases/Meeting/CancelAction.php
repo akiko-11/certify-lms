@@ -10,6 +10,7 @@ use App\Exceptions\Mentoring\MeetingAlreadyStartedException;
 use App\Exceptions\Mentoring\MeetingStatusTransitionException;
 use App\Models\Meeting;
 use App\Models\User;
+use App\Services\GoogleCalendarService;
 use App\Services\NotificationDispatchService;
 use App\UseCases\MeetingQuota\RefundQuotaAction;
 use Illuminate\Support\Facades\DB;
@@ -18,6 +19,7 @@ final class CancelAction
 {
     public function __construct(
         private readonly RefundQuotaAction $refundAction,
+        private readonly GoogleCalendarService $googleCalendar,
     ) {}
 
     public function __invoke(
@@ -52,6 +54,8 @@ final class CancelAction
                     ['actor_name' => $actor->name ?? '利用者'],
                 );
             }
+
+            DB::afterCommit(fn () => $this->googleCalendar->deleteMeetingEvent($locked->id));
         });
     }
 }
