@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Unit\Mail;
 
+use App\Jobs\SendInvitationMailJob;
 use App\Mail\InvitationMail;
 use App\Models\Invitation;
 use App\Models\User;
@@ -84,19 +85,17 @@ class InvitationMailTest extends TestCase
         $this->assertIsString($content->with['url'], 'url は InvitationTokenService 経由で生成された署名付き URL のはず');
     }
 
-    public function test_mailable_implements_should_queue_for_async_delivery(): void
+    public function test_invitation_job_explicitly_uses_the_database_queue(): void
     {
-        // Arrange
-        $invitation = Invitation::factory()->pending()->create();
+        $this->assertTrue(class_exists(SendInvitationMailJob::class), '招待メールの専用ジョブが必要');
+        $job = new SendInvitationMailJob('test-invitation-id');
 
-        // Act
-        $mailable = new InvitationMail($invitation);
-
-        // Assert
-        $this->assertInstanceOf(
-            ShouldQueue::class,
-            $mailable,
-            '招待メールは ShouldQueue 実装で非同期キュー送信されるはず (送信遅延がユーザー体感に影響しないように)',
-        );
+        $this->assertInstanceOf(ShouldQueue::class, $job);
+        $this->assertSame('database', $job->connection);
+        $this->assertSame('invitation-mail', $job->queue);
+        $this->assertSame('test-invitation-id', $job->invitationId);
+        $this->assertSame(4, $job->tries);
+        $this->assertSame([10, 30, 60], $job->backoff());
+        $this->assertLessThan(config('queue.connections.database.retry_after'), $job->timeout);
     }
 }

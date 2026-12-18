@@ -8,6 +8,7 @@ use App\Models\User;
 use App\Notifications\BusinessNotificationMail;
 use Closure;
 use Illuminate\Contracts\Mail\Factory as MailFactory;
+use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailer;
 use Illuminate\Mail\Markdown;
 use Illuminate\Mail\SentMessage;
@@ -27,6 +28,30 @@ class NotificationMailTransport
 {
     /** @param Closure(): bool $beforeSend */
     public function send(User $recipient, BusinessNotificationMail $notification, Closure $beforeSend): bool
+    {
+        $mailer = $this->withBeforeSend($beforeSend);
+
+        $factory = new class($mailer) implements MailFactory
+        {
+            public function __construct(private readonly Mailer $mailer) {}
+
+            public function mailer($name = null): Mailer
+            {
+                return $this->mailer;
+            }
+        };
+
+        return (new MailChannel($factory, app(Markdown::class)))->send($recipient, $notification) instanceof SentMessage;
+    }
+
+    /** @param Closure(): bool $beforeSend */
+    public function sendMailable(Mailable $mail, Closure $beforeSend): bool
+    {
+        return $mail->send($this->withBeforeSend($beforeSend)) instanceof SentMessage;
+    }
+
+    /** @param Closure(): bool $beforeSend */
+    private function withBeforeSend(Closure $beforeSend): Mailer
     {
         $name = config('mail.default');
         $driver = config('mail.mailers.'.$name.'.transport');
@@ -123,18 +148,6 @@ class NotificationMailTransport
             }
         });
 
-        $factory = new class($mailer) implements MailFactory
-        {
-            public function __construct(private readonly Mailer $mailer) {}
-
-            public function mailer($name = null): Mailer
-            {
-                return $this->mailer;
-            }
-        };
-
-        return (new MailChannel($factory, app(Markdown::class)))->send($recipient, $notification) instanceof SentMessage;
+        return $mailer;
     }
 }
-
-final class NotificationSmtpTemporaryRejection extends RuntimeException {}

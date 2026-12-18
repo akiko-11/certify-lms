@@ -7,7 +7,6 @@ namespace Tests\Feature\Http\Invitation;
 use App\Enums\InvitationStatus;
 use App\Enums\UserRole;
 use App\Enums\UserStatus;
-use App\Mail\InvitationMail;
 use App\Models\Invitation;
 use App\Models\Plan;
 use App\Models\User;
@@ -41,16 +40,21 @@ class ResendTest extends TestCase
             'email' => 'pending@example.test',
             'role' => UserRole::Student->value,
         ]);
-        Invitation::factory()->forUser($target)->pending()->create([
+        $old = Invitation::factory()->forUser($target)->pending()->create([
             'invited_by_user_id' => $admin->id,
         ]);
 
         $response = $this->actingAs($admin)->post(route('admin.invitations.resend', $target));
 
         $response->assertRedirect(route('admin.users.show', $target));
-        $response->assertSessionHas('success');
+        $response->assertSessionHas('success', '招待メールの再送を受け付けました');
 
-        Mail::assertQueued(InvitationMail::class);
+        $invitation = $target->invitations()->pending()->sole();
+        $this->assertNotSame($old->id, $invitation->id);
+        $this->assertDatabaseHas('invitation_mail_deliveries', ['invitation_id' => $invitation->id]);
+        $this->assertDatabaseMissing('invitation_mail_deliveries', ['invitation_id' => $old->id]);
+        $this->assertDatabaseHas('jobs', ['queue' => 'invitation-mail']);
+        Mail::assertNothingOutgoing();
     }
 
     public function test_old_pending_is_revoked_and_user_stays_invited(): void

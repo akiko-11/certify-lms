@@ -7,7 +7,7 @@ namespace Tests\Feature\Http\Invitation;
 use App\Enums\InvitationStatus;
 use App\Enums\UserRole;
 use App\Enums\UserStatus;
-use App\Mail\InvitationMail;
+use App\Models\Invitation;
 use App\Models\Plan;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -42,7 +42,7 @@ class StoreTest extends TestCase
         ]);
 
         $response->assertRedirect(route('admin.users.index'));
-        $response->assertSessionHas('success');
+        $response->assertSessionHas('success', '招待メールの送信を受け付けました');
 
         $this->assertDatabaseHas('users', [
             'email' => 'newcoach@example.test',
@@ -56,7 +56,10 @@ class StoreTest extends TestCase
             'status' => InvitationStatus::Pending->value,
         ]);
 
-        Mail::assertQueued(InvitationMail::class);
+        $invitationId = Invitation::query()->where('email', 'newcoach@example.test')->sole()->id;
+        $this->assertDatabaseHas('invitation_mail_deliveries', ['invitation_id' => $invitationId]);
+        $this->assertDatabaseHas('jobs', ['queue' => 'invitation-mail']);
+        Mail::assertNothingOutgoing();
     }
 
     public function test_coach_invitation_rejects_plan_id_with_422(): void
@@ -203,7 +206,7 @@ class StoreTest extends TestCase
             'email' => 'newbie@example.test',
             'role' => UserRole::Student->value,
             'plan_id' => $plan->id,
-        ])->assertRedirect();
+        ])->assertRedirect()->assertSessionHas('success', '招待メールの送信を受け付けました');
 
         $user = User::where('email', 'newbie@example.test')->first();
         $this->assertNotNull($user);
@@ -216,7 +219,10 @@ class StoreTest extends TestCase
             'changed_reason' => '新規招待',
         ]);
 
-        Mail::assertQueued(InvitationMail::class);
+        $invitationId = Invitation::query()->where('email', 'newbie@example.test')->sole()->id;
+        $this->assertDatabaseHas('invitation_mail_deliveries', ['invitation_id' => $invitationId]);
+        $this->assertDatabaseHas('jobs', ['queue' => 'invitation-mail']);
+        Mail::assertNothingOutgoing();
     }
 
     public function test_coach_cannot_issue_invitation(): void

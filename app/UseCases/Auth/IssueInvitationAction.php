@@ -12,16 +12,15 @@ use App\Exceptions\Auth\EmailAlreadyRegisteredException;
 use App\Exceptions\Auth\InvalidInvitationPlanException;
 use App\Exceptions\Auth\PendingInvitationAlreadyExistsException;
 use App\Http\Controllers\InvitationController;
-use App\Mail\InvitationMail;
 use App\Models\Invitation;
 use App\Models\Plan;
 use App\Models\User;
+use App\Services\InvitationMailEnqueue;
 use App\Services\UserPlanLogService;
 use App\Services\UserStatusChangeService;
 use App\UseCases\Invitation\ResendAction;
 use App\UseCases\Invitation\StoreAction;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Mail;
 
 /**
  * 招待を発行するユースケース。受講生招待では Plan を起点に User を初期化し、コーチ招待では Plan を持たない User を作る。
@@ -43,6 +42,7 @@ use Illuminate\Support\Facades\Mail;
 final class IssueInvitationAction
 {
     public function __construct(
+        private readonly InvitationMailEnqueue $mailEnqueue,
         private readonly UserStatusChangeService $statusChanger,
         private readonly UserPlanLogService $planLog,
         private readonly RevokeInvitationAction $revokeInvitation,
@@ -153,7 +153,7 @@ final class IssueInvitationAction
                 'status' => InvitationStatus::Pending->value,
             ]);
 
-            Mail::send(new InvitationMail($invitation));
+            $this->mailEnqueue->afterCommit($invitation->id);
 
             return $invitation;
         });
