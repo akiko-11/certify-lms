@@ -158,11 +158,45 @@ sail bin pint --test     # 整形漏れの確認（CI 相当のチェック）
 
 ## 環境変数
 
-`.env.example` をコピーするだけで、すべての機能がローカルで動作します（メールは Mailpit に配信されます）。
+`.env.example` をコピーすると、基本機能がローカルで動作します（メールは Mailpit に配信されます）。Google カレンダー連携を使う場合は、次の手順で OAuth を設定します。
 
 - `PUSHER_*` — チャットのリアルタイム配信に使用します。有効にする場合は Pusher のキーを取得して設定し、`BROADCAST_DRIVER=pusher` に変更してください。未設定（既定の `BROADCAST_DRIVER=log`）でもメッセージの送受信自体は動作し、相手画面へのリアルタイム反映のみ行われません
 
 新しい環境変数やセットアップ手順を追加した場合は、`.env.example` と本 README に追記し、チームの誰でも環境を再現できる状態を保ってください。
+
+## Google カレンダー連携の設定
+
+### Google Cloud 側の設定
+
+1. Google Cloud Console でプロジェクトを作成し、API ライブラリで **Google Calendar API** を有効にします。 [Google 公式手順](https://developers.google.com/workspace/guides/enable-apis?hl=ja)
+2. **Google Auth Platform** の Branding でアプリ名、サポートメール、開発者の連絡先を設定します。ローカルの検証では、Audience で「外部」「テスト」を選び、実際に同意画面で使用する Google アカウントをテストユーザーに登録します。 [同意画面とテストユーザー](https://support.google.com/cloud/answer/15549945?hl=ja)
+3. Data Access で以下のスコープを設定します。 [Google Calendar API のスコープ](https://developers.google.com/workspace/calendar/api/auth?hl=ja)
+   - `openid` — Google アカウントの識別
+   - `https://www.googleapis.com/auth/calendar.freebusy` — コーチ自身の空き時間の確認
+   - `https://www.googleapis.com/auth/calendar.events.owned` — コーチが所有するカレンダーの予定作成・削除
+4. Clients で種類が「ウェブ アプリケーション」の OAuth クライアントを作成し、承認済みリダイレクト URI に `http://localhost:8000/settings/google-calendar/callback` を登録します。実際の LMS の URL が異なる場合は、そのスキーム・ホスト・ポートとコールバックパスを合わせます。 [.env で使う OAuth クライアントの作成](https://developers.google.com/identity/protocols/oauth2/web-server?hl=ja)
+
+### LMS 側の設定と連携
+
+`.env` に作成したクライアントの情報を設定します。リダイレクト URI は Google Cloud に登録した値と完全に一致させます。
+
+```dotenv
+GOOGLE_CALENDAR_CLIENT_ID=
+GOOGLE_CALENDAR_CLIENT_SECRET=
+GOOGLE_CALENDAR_REDIRECT_URI=http://localhost:8000/settings/google-calendar/callback
+```
+
+既存の開発 DB に連携用テーブルを追加します。
+
+```bash
+sail artisan migrate
+```
+
+コーチとしてログインし、面談設定（`/settings/availability`）で「Googleカレンダーと連携する」を選択します。同意後に面談設定へ戻り、状態が「連携中」と表示されれば完了です。連携済み・未連携を実APIで比較する場合は、開発用コーチの一方だけを画面から連携します。自動テストでは Google の応答をモックします。
+
+外部アプリがテストモードの間は、登録されたテストユーザーだけが連携でき、テストユーザーの上限は100人です。この連携の認可とリフレッシュトークンは同意から7日で失効するため、継続して検証する場合は再連携します。 [テストモードの制約](https://support.google.com/cloud/answer/15549945?hl=ja)
+
+クライアントシークレットとトークンは Git に含めないでください。本番環境では、Google のアクセストークンとリフレッシュトークンを暗号化して保存することを推奨します。
 
 ## 通知キューの起動と障害対応
 

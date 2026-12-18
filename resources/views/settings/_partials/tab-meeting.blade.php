@@ -77,9 +77,8 @@
 @endphp
 
 <div class="space-y-6">
-    {{-- Google カレンダー連携セクション(連携ルートが未登録の環境では非表示) --}}
-    @if (Route::has('settings.google-calendar.redirect'))
-        @php $credential = $user->googleCredential; @endphp
+    {{-- Google カレンダー連携セクション --}}
+    @php $credential = $user->googleCredential; @endphp
     <x-card padding="md" shadow="sm">
         <x-slot:header>
             <div class="flex items-center justify-between gap-3">
@@ -101,7 +100,7 @@
                     <x-icon name="calendar-days" class="w-5 h-5 text-success-700 shrink-0" />
                     <div class="min-w-0 text-sm">
                         <div class="font-semibold text-success-900">
-                            連携中: <span class="font-mono">{{ $credential->calendar_id }}</span>
+                            Googleアカウントと連携済み
                         </div>
                         <div class="text-xs text-success-700 mt-0.5">
                             連携日時: <span class="tabular-nums">{{ $credential->connected_at?->format('Y-m-d H:i') }}</span>
@@ -110,9 +109,12 @@
                 </div>
 
                 <p class="text-xs text-ink-500">
-                    連携を解除すると、以降の面談予約は Google カレンダーへ自動登録されなくなります。
-                    既存の予約は LMS 内には残り、Google 側のイベントは削除されません。
+                    連携を解除しても、既存の面談予約とGoogleカレンダーの予定は保持されます。
                 </p>
+
+                <x-link-button href="{{ route('settings.google-calendar.redirect') }}" variant="outline" size="sm">
+                    Googleカレンダーと再連携する
+                </x-link-button>
 
                 <form novalidate method="POST" action="{{ route('settings.google-calendar.destroy') }}">
                     @csrf
@@ -126,12 +128,11 @@
         @else
             <div class="space-y-3">
                 <div class="rounded-xl bg-ink-50 border border-subtle px-4 py-3 text-sm text-ink-700">
-                    Googleカレンダーと連携すると、面談予約が自動でカレンダーに登録され、
-                    個人予定の入っている時間帯は受講生の予約画面から自動的に除外されます。
+                    面談設定で使用するGoogleアカウントを連携できます。
                 </div>
 
                 <x-link-button
-                    href="{{ route('settings.google-calendar.redirect', ['redirect_path' => '/settings/availability']) }}"
+                    href="{{ route('settings.google-calendar.redirect') }}"
                     variant="primary"
                     size="sm"
                 >
@@ -141,7 +142,6 @@
             </div>
         @endif
     </x-card>
-    @endif
 
     {{-- 面談可能時間枠カレンダー --}}
     <x-card padding="md" shadow="sm">
