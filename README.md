@@ -111,10 +111,30 @@ http://localhost:8000 にアクセスし、下記の[ログインアカウント
 
 ## テスト
 
-```bash
-sail artisan test                  # 全テスト実行
-sail artisan test --filter=Xxx    # クラス名・メソッド名で絞り込み
+### 初回セットアップ
+
+既存環境・新規環境とも、SailのMySQL起動後に一度だけ管理者接続で次のSQLを実行します。
+新規環境の初回起動ではSailが `testing` を作成します。既存環境では同じスキーマとボリュームを使用します。
+
+```sql
+CREATE USER 'certify_lms_test'@'%' IDENTIFIED BY '<新規ランダムパスワード>';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER
+    ON testing.* TO 'certify_lms_test'@'%';
+SHOW GRANTS FOR 'certify_lms_test'@'%';
 ```
+
+`SHOW GRANTS` でグローバルの `USAGE` と `testing.*` の権限だけを確認し、作成時のパスワードをGit管理外の `.env` に `TEST_DB_PASSWORD` として保存します。アカウントが既にある場合は、そのアカウントと権限を確認します。テストは `testing` 内のテーブルを作り直すため、初回実行前に保存すべきデータがないことを確認してください。
+
+### 実行方法
+
+```bash
+./vendor/bin/sail artisan test
+./vendor/bin/sail artisan test --filter=Xxx
+```
+
+開発用 `certify_lms` とテスト用 `testing` は同じMySQL内の別スキーマです。テストは専用アカウントを使い、Bladeの出力、fakeディスク、ローカルディスクを実行ごとの一時ストレージに置きます。子プロセスは親の一時領域を引き継ぎ、実行終了時に親が削除します。rootで実行すると通常のSailユーザーが扱えないファイルを残すため、Sail既定のユーザーで実行してください。
+
+設定キャッシュで停止したときは `./vendor/bin/sail artisan config:clear` の後に再実行します。DB設定で停止したときは、ローカルの `.env` にあるDBホスト、専用パスワード、専用アカウントの権限を確認します。共有する `testing` を使う実行がある場合は終了を待って再実行します。テストは1実行ずつ起動し、`--parallel` は使いません。
 
 ## コード整形
 
