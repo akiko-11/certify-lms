@@ -60,6 +60,12 @@ class Handler extends ExceptionHandler
         // ブラウザ HTML 経由のドメイン例外を Flash error redirect に変換する。
         // JSON 経由は何も返さない(null を返してデフォルト挙動 = status code + JSON body)。
         $this->renderable(function (HttpException $e, Request $request) {
+            if ($e->getStatusCode() === 500 && $request->routeIs('ai-chat.*')) {
+                return $request->expectsJson()
+                    ? response()->json(['message' => 'AI相談を現在利用できません。'], 500)
+                    : response()->view('ai-chat.unavailable', [], 500);
+            }
+
             if ($request->expectsJson()) {
                 return null;
             }

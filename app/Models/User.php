@@ -105,6 +105,12 @@ class User extends Authenticatable
         return $this->hasMany(Enrollment::class);
     }
 
+    /** @return HasMany<AiChatConversation> */
+    public function aiChatConversations(): HasMany
+    {
+        return $this->hasMany(AiChatConversation::class);
+    }
+
     /**
      * 資格スイッチャー(<x-enrollment-switcher>)に表示する受講中(learning + passed)の受講登録。
      * 資格名表示のため certification を eager load し登録順に並べる。リレーションとして定義することで、

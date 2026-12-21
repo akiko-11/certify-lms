@@ -198,6 +198,31 @@ sail artisan migrate
 
 クライアントシークレットとトークンは Git に含めないでください。本番環境では、Google のアクセストークンとリフレッシュトークンを暗号化して保存することを推奨します。
 
+## Gemini AI 相談の設定
+
+ローカルで質問送信を確認する場合は、Git管理外の `.env` に `GEMINI_API_KEY` を設定してください。設定キャッシュを使っている場合は、設定更新後に `./vendor/bin/sail artisan config:clear` を実行してください。
+
+| 環境変数 | 既定値 | 用途 |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | 未設定 | Gemini APIキー。未設定時はAI相談に専用の利用不可画面（HTTP 500）を表示 |
+| `AI_CHAT_ENABLED` | `true` | AI相談全体の有効化。無効時も既存履歴は保持 |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | 送信先モデル |
+| `GEMINI_CONNECT_TIMEOUT` | `5` | 接続タイムアウト（秒） |
+| `GEMINI_TIMEOUT` | `30` | リクエスト全体のタイムアウト（秒） |
+| `AI_CHAT_DAILY_LIMIT` | `50` | 受講生ごとの日次送信上限。日本時間の0時に切り替え |
+| `AI_CHAT_AUTO_TITLE` | `true` | 初回の正常応答後のタイトル自動生成 |
+| `AI_CHAT_SYSTEM_PROMPT` | 資格学習支援用の既定プロンプト | 上書きする場合は `{user_name}` を含める。空値・不正値では質問を受け付けない |
+
+マイグレーションと既存のユーザー・資格・教材データの準備後、ローカル環境でAI相談のサンプルだけを追加できます。SeederはGeminiに接続しません。
+
+```bash
+./vendor/bin/sail artisan db:seed --class=AiChatSeeder
+```
+
+既存の動作確認用受講生でログインし、サイドバーの「AI 相談」で正常応答・失敗履歴・空会話を確認します。教材の詳細画面では右下のウィジェットを開き、同じ教材の会話履歴が復元されることと、専用画面への遷移を確認します。空会話からの質問送信や、同一教材にまだ会話がない場合の初回送信にはGeminiへの接続が必要です。
+
+期限切れの処理中応答は `ai-chat:expire-responses` が失敗状態へ移行します。既存Schedulerで毎分実行されます。登録は `./vendor/bin/sail artisan schedule:list` で確認できます。
+
 ## 通知キューの起動と障害対応
 
 対象はチャット、Q&A 返信、面談予約・キャンセル・リマインダー、管理者お知らせです。

@@ -14,6 +14,8 @@ class Kernel extends ConsoleKernel
      */
     protected function schedule(Schedule $schedule): void
     {
+        $schedule->command('ai-chat:expire-responses')->everyMinute()->withoutOverlapping(5);
+
         // 目標受験日超過の learning Enrollment を failed に自動遷移(他バッチと時刻被りなしで先頭起動)
         $schedule->command('enrollments:fail-expired')->dailyAt('00:00')->withoutOverlapping(5);
 

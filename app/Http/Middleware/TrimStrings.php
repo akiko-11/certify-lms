@@ -18,4 +18,14 @@ class TrimStrings extends Middleware
         'password',
         'password_confirmation',
     ];
+
+    protected function transform($key, $value): mixed
+    {
+        // Preserve whitespace so the optional first question can distinguish it from an empty field.
+        if ($key === 'message' && request()->isMethod('POST') && request()->is('ai-chat/conversations')) {
+            return $value;
+        }
+
+        return parent::transform($key, $value);
+    }
 }

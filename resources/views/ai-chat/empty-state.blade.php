@@ -34,3 +34,7 @@
 
     @include('ai-chat._partials.new-conversation-modal')
 @endsection
+
+@push('scripts')
+    @vite('resources/js/ai-chat/index.js')
+@endpush

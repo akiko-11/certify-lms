@@ -41,6 +41,10 @@ class DatabaseSeeder extends Seeder
             AnnouncementSeeder::class,
             CertificateSeeder::class,
         ]);
+
+        if (app()->isLocal()) {
+            $this->call(AiChatSeeder::class);
+        }
     }
 
     /** @return list<string> */
