@@ -11,7 +11,6 @@
 ])
 
 @php
-    $model = (string) config('ai-chat.gemini.model', 'gemini-2.5-flash');
 
     if ($sectionId && $sectionTitle) {
         $ctxLabel = '📚 '.$sectionTitle;
@@ -30,8 +29,9 @@
 
 <div data-ai-chat-widget
     data-section-id="{{ $sectionId }}"
-    data-section-title="{{ $sectionTitle }}"
-    data-certification-name="{{ $certificationName }}"
+    data-viewer-initials="{{ mb_substr(auth()->user()?->name ?? 'YOU', 0, 2) }}"
+    data-user-id="{{ auth()->id() }}"
+    data-index-url="{{ route('ai-chat.index') }}"
     data-store-url="{{ route('ai-chat.conversations.store') }}"
     data-fullscreen-base-url="{{ url('/ai-chat/conversations') }}">
 
@@ -102,7 +102,6 @@
             <span data-ai-chat-context class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white border {{ $ctxClass }} font-semibold">
                 {{ $ctxLabel }}
             </span>
-            <span class="ml-auto text-[10px] text-ink-500 font-mono">{{ $model }}</span>
         </div>
 
         {{-- Messages --}}

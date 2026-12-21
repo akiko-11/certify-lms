@@ -57,7 +57,8 @@
     @php
         $aiChatPageMeta = $pageMeta ?? [];
         $aiChatUser = auth()->user();
-        $aiChatVisible = (bool) config('ai-chat.enabled', false)
+        $aiChatVisible = (bool) config('ai-chat.enabled', true)
+            && \Illuminate\Support\Facades\Route::has('ai-chat.conversations.store')
             && $aiChatUser
             && $aiChatUser->role === \App\Enums\UserRole::Student
             && $aiChatUser->status === \App\Enums\UserStatus::InProgress

@@ -8,6 +8,8 @@
 @endphp
 
 <form novalidate data-ai-chat-form
+    data-viewer-initials="{{ $viewerInitials }}"
+    data-history-url="{{ route('ai-chat.conversations.show', $conversation) }}"
     data-conversation-id="{{ $conversation->id }}"
     data-store-url="{{ route('ai-chat.conversations.messages.store', $conversation) }}"
     class="max-w-[760px] mx-auto w-full">

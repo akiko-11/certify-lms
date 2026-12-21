@@ -4,24 +4,19 @@
 
 @php
     /** @var \App\Models\AiChatConversation $conversation */
+    $viewerInitials = mb_substr(auth()->user()?->name ?? 'YOU', 0, 2);
     $historyToday = [];
     $history7days = [];
     $history30days = [];
-    $historyAll = auth()->user()->aiChatConversations()
-        ->with(['enrollment.certification', 'section'])
-        ->orderByDesc('last_message_at')
-        ->limit(30)
-        ->get();
     foreach ($historyAll as $h) {
-        if ($h->last_message_at?->isToday()) {
+        if (($h->last_message_at ?? $h->created_at)->isToday()) {
             $historyToday[] = $h;
-        } elseif ($h->last_message_at?->greaterThan(now()->subDays(7))) {
+        } elseif (($h->last_message_at ?? $h->created_at)->greaterThan(now()->subDays(7))) {
             $history7days[] = $h;
         } else {
             $history30days[] = $h;
         }
     }
-    $model = (string) config('ai-chat.gemini.model', 'gemini-2.5-flash');
 @endphp
 
 @section('content')
@@ -30,7 +25,7 @@
         構成: パンくず → 2 カラム（履歴サイドバー[今日/過去7日/過去30日でグルーピング] / 会話カラム[ヘッダ → メッセージ一覧 → 入力欄]）→ タイトル変更モーダル → 新規メッセージ用 <template>。
         フロント観点: メッセージ送受信は素の JS で非同期（@vite の index.js）、受信文は <template> を clone して描画。タイトル編集・新規会話はモーダル（data-modal-trigger）。会話削除はフォーム POST + confirm()。
     --}}
-    <x-breadcrumb :items="[
+    <x-breadcrumb data-ai-chat-breadcrumb :items="[
         ['label' => 'ダッシュボード', 'href' => route('dashboard.index')],
         ['label' => 'AI 相談', 'href' => route('ai-chat.index')],
         ['label' => \Illuminate\Support\Str::limit($conversation->title, 24)],
@@ -60,12 +55,12 @@
                             <a href="{{ route('ai-chat.conversations.show', $h) }}"
                                 class="flex flex-col gap-1 px-3 py-2 rounded-[10px] {{ $h->id === $conversation->id ? 'bg-secondary-50' : 'hover:bg-ink-50' }} transition no-underline">
                                 <div class="text-xs font-semibold line-clamp-2 leading-snug
-                                    {{ $h->id === $conversation->id ? 'text-secondary-900' : 'text-ink-800' }}">
+                                    {{ $h->id === $conversation->id ? 'text-secondary-900' : 'text-ink-800' }}" data-history-conversation-title="{{ $h->id }}">
                                     {{ $h->title }}
                                 </div>
                                 <div class="text-[10px] text-ink-500">
-                                    @if ($h->section?->title)
-                                        <span class="px-1.5 py-0.5 rounded bg-secondary-50 text-secondary-800 font-medium">📚 {{ \Illuminate\Support\Str::limit($h->section->title, 16) }}</span>
+                                    @if ($h->context_type === \App\Enums\AiChatContextType::Section)
+                                        <span class="px-1.5 py-0.5 rounded bg-secondary-50 text-secondary-800 font-medium">📚 {{ \Illuminate\Support\Str::limit($h->section?->title ?? '教材相談', 16) }}</span>
                                     @elseif ($h->enrollment?->certification?->name)
                                         <span class="px-1.5 py-0.5 rounded bg-primary-50 text-primary-800 font-medium">🎓 {{ $h->enrollment->certification->name }}</span>
                                     @else
@@ -98,7 +93,6 @@
                     </div>
                     <div class="flex items-center gap-2 mt-1 flex-wrap">
                         @include('ai-chat._partials.context-badges')
-                        <span class="text-[10px] text-ink-500 font-mono">{{ $model }}</span>
                     </div>
                 </div>
 
@@ -122,17 +116,20 @@
             {{-- Messages --}}
             <div class="flex-1 overflow-y-auto px-8 pt-6 pb-3" data-message-scroller>
                 @if ($conversation->messages->isEmpty())
-                    <div class="max-w-[760px] mx-auto text-center text-sm text-ink-500 py-12">
+                    <div class="max-w-[760px] mx-auto text-center text-sm text-ink-500 py-12" data-empty-messages>
                         まだメッセージはありません。下から最初の質問を送ってみよう。
                     </div>
-                @else
-                    @include('ai-chat._partials.message-list')
                 @endif
+                @include('ai-chat._partials.message-list')
             </div>
 
             {{-- Composer --}}
             <div class="px-6 py-4 backdrop-blur-sm bg-white/70 border-t border-subtle">
-                @include('ai-chat._partials.input-form')
+                @if ($canSend)
+                    @include('ai-chat._partials.input-form')
+                @else
+                    <p class="text-sm text-ink-500">この教材の閲覧権限がないため、新しい質問は送信できません。</p>
+                @endif
             </div>
         </div>
     </div>

@@ -1,6 +1,6 @@
 {{--
     メッセージ 1 件分の吹き出し（$message を受け取る）。
-    構成: アバター + 吹き出し本体（本文 / 応答待ちのローディングドット / エラー文）+ メタ行（時刻・応答時間・トークン数）。
+    構成: アバター + 吹き出し本体（本文 / 応答待ちのローディングドット / エラー文）+ メタ行（時刻）。
     フロント観点: 自分の発言と AI の発言で左右と配色を出し分け。AI 文は素の JS が Markdown をサニタイズ済 HTML に変換して描画。応答待ちはアニメーションのドット表示。
 --}}
 @php
@@ -8,8 +8,6 @@
     $isMe = $message->role === \App\Enums\AiChatMessageRole::User;
     $isError = $message->status === \App\Enums\AiChatMessageStatus::Error;
     $isPending = $message->status === \App\Enums\AiChatMessageStatus::Pending;
-    $viewerName = auth()->user()?->name ?? 'YOU';
-    $initials = mb_substr($viewerName, 0, 2);
 @endphp
 
 <li class="flex gap-3 {{ $isMe ? 'flex-row-reverse ml-auto max-w-[80%]' : '' }}"
@@ -17,7 +15,7 @@
     data-message-status="{{ $message->status->value }}">
     @if ($isMe)
         <span class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-success-600 text-white text-[11px] font-bold flex-shrink-0">
-            {{ $initials }}
+            {{ $viewerInitials }}
         </span>
     @else
         <span class="inline-flex items-center justify-center w-8 h-8 rounded-full bg-secondary-600 text-white flex-shrink-0">
@@ -48,16 +46,8 @@
                     <span class="w-1.5 h-1.5 rounded-full bg-secondary-400 animate-bounce" style="animation-delay: 160ms;"></span>
                     <span class="w-1.5 h-1.5 rounded-full bg-secondary-400 animate-bounce" style="animation-delay: 320ms;"></span>
                 </span>
-            @elseif ($isError && $message->content === '')
-                @php
-                    $errorDetail = (string) ($message->error_detail ?? '');
-                    $errorText = match (true) {
-                        str_contains($errorDetail, '429') => 'Gemini API のリクエスト制限に達しました。1 分ほど待って再試行してください。',
-                        str_contains($errorDetail, '503') || str_contains($errorDetail, '502') || str_contains($errorDetail, '500') => 'Gemini API が一時的に応答していません。少し待って再試行してください。',
-                        default => 'AI が応答できませんでした。しばらく時間をおいて再試行してください。',
-                    };
-                @endphp
-                <div class="whitespace-pre-wrap break-words" data-message-content>{{ $errorText }}</div>
+            @elseif ($isError)
+                <div class="whitespace-pre-wrap break-words" data-message-content>AI が応答できませんでした。しばらく時間をおいて再度お試しください。</div>
             @elseif ($isMe)
                 <div class="whitespace-pre-wrap break-words" data-message-content>{{ $message->content }}</div>
             @else
@@ -70,14 +60,6 @@
         <div class="text-[11px] text-ink-400 mt-1 px-0.5 tabular-nums">
             @if ($isError)
                 {{ $message->updated_at?->format('H:i') }} · エラー
-            @elseif (! $isMe && $message->status === \App\Enums\AiChatMessageStatus::Completed)
-                {{ $message->created_at?->format('H:i') }}
-                @if ($message->response_time_ms)
-                    · {{ number_format($message->response_time_ms / 1000, 1) }} s
-                @endif
-                @if ($message->output_tokens)
-                    · {{ number_format($message->output_tokens) }} tokens
-                @endif
             @else
                 {{ $message->created_at?->format('H:i') }}
             @endif

@@ -11,27 +11,14 @@ function csrfToken() {
 }
 
 export class AiChatClient {
-    constructor({
-        storeUrl,
-        onUserMessage,
-        onAssistantMessage,
-        onConversation,
-        onTitleUpdated,
-        onError,
-    } = {}) {
+    constructor(storeUrl) {
         this.storeUrl = storeUrl;
-        this.onUserMessage = onUserMessage || (() => {});
-        this.onAssistantMessage = onAssistantMessage || (() => {});
-        this.onConversation = onConversation || (() => {});
-        this.onTitleUpdated = onTitleUpdated || (() => {});
-        this.onError = onError || (() => {});
     }
 
-    async sendSync(content) {
-        if (!this.storeUrl) {
-            this.onError({ type: 'config', message: 'storeUrl が未設定です' });
-            return;
-        }
+    async sendSync(content, firstConversation = null) {
+        const body = firstConversation === null
+            ? { content }
+            : { ...firstConversation, message: content };
 
         const response = await fetch(this.storeUrl, {
             method: 'POST',
@@ -42,37 +29,27 @@ export class AiChatClient {
                 'X-Requested-With': 'XMLHttpRequest',
             },
             credentials: 'same-origin',
-            body: JSON.stringify({ content }),
+            body: JSON.stringify(body),
         });
 
-        if (response.status === 429) {
-            this.onError({ type: 'rate-limit', status: 429 });
-            return;
-        }
-        if (response.status === 422) {
-            const payload = await response.json().catch(() => ({}));
-            this.onError({ type: 'validation', status: 422, payload });
-            return;
-        }
-        if (response.status === 502) {
-            const payload = await response.json().catch(() => ({}));
-            this.onError({ type: 'llm', status: 502, upstreamStatus: payload?.upstream_status ?? null, payload });
-            return;
-        }
-        if (!response.ok) {
-            this.onError({ type: 'http', status: response.status });
-            return;
-        }
+        const data = await response.json().catch(() => null);
+        const hasMessages = data?.user_message && data?.assistant_message && data?.conversation?.id;
+        return {
+            status: response.status,
+            data: (response.ok || response.status === 502) && hasMessages ? data : null,
+        };
+    }
 
-        const data = await response.json();
-        this.onUserMessage(data.user_message);
-        this.onAssistantMessage(data.assistant_message);
-        if (data.conversation) {
-            this.onConversation(data.conversation);
-            // タイトルが (初回 assistant 完了直後の) LLM 自動生成で更新されていれば通知
-            if (data.conversation.title) {
-                this.onTitleUpdated({ title: data.conversation.title });
-            }
-        }
+}
+
+export function describeSendError(status) {
+    switch (status) {
+        case 403: return 'この会話には質問を送信できません。';
+        case 404: return '会話が見つからないか、AI相談を利用できません。';
+        case 409: return 'AI が応答中か、応答の受付期限が終了しました。履歴をご確認ください。';
+        case 422: return '入力内容を確認してください (1-2000 文字)。';
+        case 429: return '本日の利用上限に達しました。明日 0:00 以降に再度ご利用ください。';
+        case 500: return 'AI相談を現在利用できません。';
+        default: return '送信結果を確認できませんでした。履歴をご確認ください。';
     }
 }
