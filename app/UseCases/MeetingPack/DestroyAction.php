@@ -25,6 +25,11 @@ final class DestroyAction
                 throw MeetingPackNotDeletableException::forPublished();
             }
 
+            // Purchase start also locks this pack before inserting its payment.
+            if ($lockedPlan->payments()->exists()) {
+                throw MeetingPackNotDeletableException::forPurchaseHistory();
+            }
+
             $lockedPlan->delete();
         });
     }

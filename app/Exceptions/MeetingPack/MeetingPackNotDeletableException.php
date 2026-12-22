@@ -15,4 +15,9 @@ final class MeetingPackNotDeletableException extends ConflictHttpException
     {
         return new self('公開中の面談パックは削除できません。');
     }
+
+    public static function forPurchaseHistory(): self
+    {
+        return new self('購入履歴がある面談パックは削除できません。');
+    }
 }

@@ -27,6 +27,7 @@ final class CancelAction
         User $actor,
     ): void {
         DB::transaction(function () use ($meeting, $actor) {
+            $student = User::withTrashed()->lockForUpdate()->findOrFail($meeting->student_id);
             $locked = Meeting::query()->whereKey($meeting->id)->lockForUpdate()->first();
 
             if ($locked === null || $locked->status !== MeetingStatus::Reserved) {
@@ -44,7 +45,7 @@ final class CancelAction
             ]);
 
             // 消費済みの面談回数を受講生に返却
-            ($this->refundAction)($locked->student, $locked->id);
+            ($this->refundAction)($student, $locked->id);
 
             foreach (array_diff(array_unique([$locked->student_id, $locked->coach_id]), [$actor->id]) as $recipientId) {
                 app(NotificationDispatchService::class)->afterCommit(

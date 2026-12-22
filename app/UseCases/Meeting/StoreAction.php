@@ -42,7 +42,7 @@ final class StoreAction
         $certification = $enrollment->certification;
         $maxAttempts = 1;
         $googleBusy = [];
-        $this->ensureCanReserve($student, $scheduledAt);
+        DB::transaction(fn () => $this->ensureCanReserve($student, $scheduledAt));
 
         for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
             $insertConflict = null;
@@ -164,7 +164,8 @@ final class StoreAction
     {
         $this->ensureFutureSlot($scheduledAt);
 
-        $remaining = $this->quota->remaining($student);
+        $lockedStudent = User::query()->lockForUpdate()->findOrFail($student->id);
+        $remaining = $this->quota->remainingForUpdate($lockedStudent);
         $this->ensureFutureSlot($scheduledAt);
         if ($remaining < 1) {
             throw new InsufficientMeetingQuotaException;

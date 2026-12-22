@@ -19,7 +19,7 @@
     };
 
     $paymentBadge = fn (PaymentStatus $s) => match ($s) {
-        PaymentStatus::Succeeded => ['variant' => 'success'],
+        PaymentStatus::Completed => ['variant' => 'success'],
         PaymentStatus::Pending => ['variant' => 'warning'],
         PaymentStatus::Failed => ['variant' => 'danger'],
         PaymentStatus::Refunded => ['variant' => 'gray'],
@@ -92,7 +92,7 @@
             @endcan
 
             @can('delete', $plan)
-                @if ($plan->status !== MeetingPackStatus::Published)
+                @if ($plan->status !== MeetingPackStatus::Published && $plan->payments_count === 0)
                     <form novalidate method="POST" action="{{ route('admin.meeting-packs.destroy', $plan) }}" class="inline-block"
                           onsubmit="return confirm('この面談パックを削除しますか？(公開中は削除できません)');">
                         @csrf
@@ -122,7 +122,7 @@
 
         <x-card padding="md" shadow="sm">
             <x-slot:header>購入数</x-slot:header>
-            <div class="text-3xl font-bold text-ink-900 tabular-nums">{{ class_exists(\App\Models\Payment::class) ? $plan->payments->count() : 0 }}</div>
+            <div class="text-3xl font-bold text-ink-900 tabular-nums">{{ $plan->payments_count }}</div>
             <div class="text-sm text-ink-500">件(直近 20 件のみ表示)</div>
         </x-card>
     </div>
@@ -130,27 +130,36 @@
     <x-card class="mt-6" padding="md" shadow="sm">
         <x-slot:header>購入履歴(直近 20 件)</x-slot:header>
 
-        @if (! class_exists(\App\Models\Payment::class) || $plan->payments->isEmpty())
+        @if ($plan->payments->isEmpty())
             <p class="text-sm text-ink-500 py-4 text-center">この SKU の購入はまだありません。</p>
         @else
             <x-table>
                 <x-slot:head>
                     <x-table.row>
                         <x-table.heading>購入者</x-table.heading>
+                        <x-table.heading>購入時のパック名</x-table.heading>
                         <x-table.heading class="text-right">金額</x-table.heading>
                         <x-table.heading class="text-right">回数</x-table.heading>
                         <x-table.heading>ステータス</x-table.heading>
-                        <x-table.heading>決済日時</x-table.heading>
+                        <x-table.heading>購入日時（JST）</x-table.heading>
+                        <x-table.heading>決済日時（JST）</x-table.heading>
                     </x-table.row>
                 </x-slot:head>
                 @foreach ($plan->payments as $payment)
                     @php $pb = $paymentBadge($payment->status); @endphp
                     <x-table.row>
                         <x-table.cell>
-                            <a href="{{ route('admin.users.show', $payment->user_id) }}" class="text-sm font-medium text-ink-900 hover:text-primary-700">
-                                {{ $payment->user->name ?? '—' }}
-                            </a>
-                            <div class="text-xs text-ink-500">{{ $payment->user->email ?? '' }}</div>
+                            @if ($payment->user && ! $payment->user->trashed())
+                                <a href="{{ route('admin.users.show', $payment->user_id) }}" class="text-sm font-medium text-ink-900 hover:text-primary-700">
+                                    {{ $payment->user->name }}
+                                </a>
+                                <div class="text-xs text-ink-500">{{ $payment->user->email }}</div>
+                            @else
+                                <span class="text-sm">{{ $payment->user?->name ?? '—' }}（退会済み）</span>
+                            @endif
+                        </x-table.cell>
+                        <x-table.cell>
+                            {{ $payment->pack_name }}
                         </x-table.cell>
                         <x-table.cell class="text-right">
                             <span class="text-sm text-ink-900 tabular-nums">¥{{ number_format($payment->amount) }}</span>
@@ -162,8 +171,11 @@
                             <x-badge :variant="$pb['variant']" size="sm">{{ $payment->status->label() }}</x-badge>
                         </x-table.cell>
                         <x-table.cell>
+                            {{ $payment->created_at?->copy()->setTimezone('Asia/Tokyo')->format('Y-m-d H:i') ?? '—' }}
+                        </x-table.cell>
+                        <x-table.cell>
                             <span class="text-sm text-ink-700">
-                                {{ $payment->paid_at?->format('Y-m-d H:i') ?? '—' }}
+                                {{ $payment->paid_at?->copy()->setTimezone('Asia/Tokyo')->format('Y-m-d H:i') ?? '—' }}
                             </span>
                         </x-table.cell>
                     </x-table.row>

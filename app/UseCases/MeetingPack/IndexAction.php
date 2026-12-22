@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\UseCases\MeetingPack;
 
 use App\Enums\MeetingPackStatus;
+use App\Enums\PaymentStatus;
 use App\Models\MeetingPack;
 use Illuminate\Pagination\LengthAwarePaginator;
 
@@ -20,7 +21,9 @@ final class IndexAction
         ?MeetingPackStatus $status = null,
         int $page = 1,
     ): LengthAwarePaginator {
-        $query = MeetingPack::query();
+        $query = MeetingPack::query()->withCount([
+            'payments as completed_payments_count' => fn ($payments) => $payments->where('status', PaymentStatus::Completed),
+        ]);
 
         if ($keyword !== null && $keyword !== '') {
             $escapedKeyword = strtr($keyword, [

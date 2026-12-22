@@ -18,11 +18,25 @@
         <div>
             <h1 class="text-2xl font-bold text-ink-900">追加面談の購入</h1>
             <p class="text-sm text-ink-500 mt-1">
-                希望のパックを選んで決済画面へ進んでください。決済完了で残面談回数が即時加算されます。
+                希望のパックを選んで決済画面へ進んでください。決済の確認後に残面談回数へ反映されます。
             </p>
         </div>
         <a href="{{ route('meeting-quota.history') }}" class="text-sm text-primary-700 hover:underline shrink-0 whitespace-nowrap">面談回数履歴 &rarr;</a>
     </div>
+
+    @if ($errors->any())
+        <p class="mt-4 text-sm text-danger-700" role="alert">購入情報を確認できませんでした。パックを選び直してください。</p>
+    @endif
+
+    @if ($pending->isNotEmpty())
+        <div class="mt-6 space-y-2">
+            @foreach ($pending as $purchase)
+                <a href="{{ route('meeting-quota.success', ['purchase' => $purchase->id]) }}" class="block text-sm text-primary-700 hover:underline">
+                    {{ $purchase->pack_name }}の購入状況を確認
+                </a>
+            @endforeach
+        </div>
+    @endif
 
     @if ($plans->isEmpty())
         <x-card class="mt-6" padding="none">
@@ -51,7 +65,7 @@
 
                     <form novalidate method="POST" action="{{ route('meeting-quota.checkout.create') }}" class="mt-auto pt-6">
                         @csrf
-                        <input type="hidden" name="meeting_pack_id" value="{{ $plan->id }}">
+                        <input type="hidden" name="purchase_token" value="{{ $tokens[$plan->id] }}">
                         <x-button type="submit" variant="primary" class="w-full justify-center">
                             <x-icon name="credit-card" class="w-4 h-4" />
                             このパックを購入
