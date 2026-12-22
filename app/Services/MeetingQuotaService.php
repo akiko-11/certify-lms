@@ -42,6 +42,20 @@ final class MeetingQuotaService
         return $user->max_meetings + $sum;
     }
 
+    // 書き込みの判定では、ロック済みの受講生と台帳の最新値を使用する。
+    public function remainingForUpdate(User $lockedUser): int
+    {
+        $sum = MeetingQuotaTransaction::query()
+            ->forceIndex('meeting_quota_transactions_user_id_occurred_at_index')
+            ->where('user_id', $lockedUser->id)
+            ->whereIn('type', self::BALANCE_TRANSACTION_TYPES)
+            ->lockForUpdate()
+            ->pluck('amount')
+            ->sum();
+
+        return $lockedUser->max_meetings + $sum;
+    }
+
     /**
      * @param Collection<int, User> $users
      *
@@ -83,7 +97,7 @@ final class MeetingQuotaService
         // Eager Loading しない限り未定義クラスを参照しない)。
         $with = ['grantedBy'];
         if (class_exists('App\\Models\\Payment')) {
-            $with[] = 'relatedPayment.meetingPack';
+            $with[] = 'relatedPayment';
         }
         if (class_exists('App\\Models\\Meeting')) {
             $with[] = 'relatedMeeting.enrollment.certification';

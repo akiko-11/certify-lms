@@ -12,13 +12,13 @@ use App\Http\Controllers\DashboardController;
 use App\Models\Enrollment;
 use App\Models\EnrollmentGoal;
 use App\Models\Meeting;
-use App\Models\MeetingPack;
 use App\Models\User;
 use App\Services\CompletionEligibilityService;
 use App\Services\Contracts\WeaknessAnalysisServiceContract;
 use App\Services\LearningCalendarService;
 use App\Services\LearningHourTargetService;
 use App\Services\LearningProgressService;
+use App\Services\MeetingPackSale;
 use App\Services\MeetingQuotaService;
 use App\Services\PlanExpirationService;
 use App\Services\StreakService;
@@ -53,6 +53,7 @@ final class FetchStudentDashboardAction
         private readonly WeaknessAnalysisServiceContract $weakness,
         private readonly CompletionEligibilityService $completion,
         private readonly MeetingQuotaService $meetingQuota,
+        private readonly MeetingPackSale $meetingPackSale,
         private readonly PlanExpirationService $planExpiration,
         private readonly LearningProgressService $learningProgress,
     ) {}
@@ -87,10 +88,7 @@ final class FetchStudentDashboardAction
             planName: $student->plan?->name,
             courseDaysRemaining: $this->planExpiration->daysRemaining($student),
             meetingsRemaining: $this->meetingQuota->remaining($student),
-            meetingPacks: MeetingPack::query()
-                ->published()
-                ->ordered()
-                ->get(),
+            meetingPacks: $this->meetingPackSale->available()->get(),
         );
     }
 

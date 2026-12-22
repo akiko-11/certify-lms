@@ -285,3 +285,46 @@ PHP CLI の `pcntl` を有効にし、停止猶予は親 Job の上限120秒よ�
 
 チャット・Q&Aの既読記録は、サーバーで対象画面の描画が成功した時点で確定します。
 ブラウザへの到達や利用者が実際に読んだ時刻は計測しません。
+
+## 追加面談購入のStripeテスト手順
+
+1. Stripeのテスト環境で、Checkoutに使うアカウントとWebhook送信元が同じであることを確認します。受取通貨はJPY、購入画面の最低決済額は50円です。本番キーはこの手順に使用しません。
+2. ローカルの `.env` に `STRIPE_MODE=test` とテスト用の `STRIPE_SECRET_KEY` を設定します。 `APP_URL` は、テストに使うブラウザからアクセスできるLMSのURLに設定します。
+3. ローカル検証では同じStripeテスト環境でStripe CLIにログインし、LMSの公開ポートへ転送します。CLIが表示する署名用Secretをローカルの `STRIPE_WEBHOOK_SECRET` に設定し、設定を再読込します。CLIリスナーと登録済みWebhook送信先は署名用Secretが異なります。CLI転送だけの構成では、Workbenchからローカル受信口を直接再送先に選べません。
+
+   ```bash
+   stripe listen --events checkout.session.completed,checkout.session.expired \
+     --forward-to http://localhost:8000/webhooks/stripe
+   ```
+
+4. 学習中の資格と有効な受講期間がある受講生でログインし、 `/meeting-quota/checkout` からパックを選びます。[Stripeテストカード](https://docs.stripe.com/testing#cards) の成功カードを使用して支払います。中断した場合は、購入一覧の購入状況リンクから元の操作を確認できます。
+5. 戻り画面が「決済確認中」の場合は、Webhook処理の後に「購入状態を更新」を選びます。完了後に購入時のパック名・回数・金額を確認し、ダッシュボードの残面談回数と面談回数履歴を確認します。同じ購入に対し `meeting_quota_transactions.related_payment_id` の `purchased` 台帳が1件あり、 `amount` が `payments.quantity` と一致することを確認します。 `paid_at` はStripe完了イベントの生成時刻で、UTC保存・管理画面はJST表示です。
+
+### 登録済みWebhook送信先
+
+実際のWebhook送信先にはCheckout Sessionのスナップショット形式で対象2イベントを登録します。その送信先専用の署名用Secretを `STRIPE_WEBHOOK_SECRET` に設定します。Checkout APIキーとWebhook送信元は同一アカウント・モードで管理し、保留中の購入がある間のアカウント切替は、既存操作の照合を完了してから行います。
+
+Stripe PHP SDK 20.1.0 の既定API版は `2026-04-22.dahlia` です。今回のテストで受信したWebhookイベントの版は `2026-12-16.endive` でした。実際のCheckout作成リクエストに適用された版は `2026-04-22.dahlia` であることをStripe Workbenchで確認しました。異なるAPI版間での正常決済、Webhook受信、ローカル署名付き再処理による二重付与防止も確認済みです。Checkoutのリクエスト版とWebhookのスナップショット版は、それぞれStripe側の記録で確認します。
+
+### Checkout作成結果が不明な保留中の購入
+
+旧実装や通信障害などにより、Checkout Session IDが保存されていない `pending` の購入が残る場合があります。Session IDやPaymentIntent IDが未保存であることだけでは、Stripe側でCheckout Sessionが作成されていないとは判断できません。
+
+1. 購入時と同一のStripeアカウント・モードで、LMSの購入ID、購入者、金額、通貨、作成日時、保存済みCheckoutパラメータを確認します。
+2. Stripe Workbenchで、購入ID、metadata、冪等性キー、リクエストIDなどを使用し、対象購入に対するすべてのCheckout作成試行とその結果を照合します。
+3. 対応するCheckout Sessionが存在する場合は、新規Sessionを作成せず、既存Sessionの支払い状態を追跡します。支払い済みの場合は、後述の未反映時の調査・復旧手順に従います。
+4. 記録不足などにより、すべての試行でSessionが未作成だったことを確定できない場合は、`pending` を維持します。
+5. すべての試行でSessionが未作成であることを確認できた場合に限り、別途承認を得た運用対応として `failed` への状態変更を検討します。その際は購入履歴と冪等性キーを保持し、排他制御のもとで最新の購入状態を再確認します。
+
+既存の保留中購入を復旧する専用機能は今回の実装対象外です。調査結果が不明な状態での直接的なDB更新・削除や、冪等性キーの変更による新規決済の作成は行わないでください。
+
+### 支払い済みなのに反映されない場合
+
+Stripeのテスト環境でCheckout SessionのID、支払い状態、イベントIDを確認し、LMSの購入IDと運用ログを照合します。購入状態・購入回数・台帳参照先と、イベントの購入者、通貨、金額、Session ID、PaymentIntent IDを確認します。カード情報・Secret・Webhook本文は調査記録へ貼り付けないでください。
+
+- `503` は一時障害として再送対象です。ログ記録失敗も含まれます。登録済み送信先の場合は、原因を解消したらStripe Workbenchのイベント送信履歴から**同じイベント**を対象の送信先へ再送し、完了状態と台帳が1件であることを確認します。CLIからの転送と、登録済み送信先への再送では署名用Secretが異なります。
+- `200` の中には、恒久的不一致や購入記録なしを運用ログに記録した結果も含まれます。この場合Stripeは正常応答として扱うため、ログに記載された不一致を調査し、解消後に必要なら同じイベントを再送します。署名不正・不正な本文は `400` です。
+- STEP 6では、保存済みのテストイベントをローカルで署名し、同じイベントをLMSへ再送して二重付与がないことを確認しました。Stripe自身による登録済み送信先への配信・再送は別の検証です。
+- Stripe側の手動返金結果と面談残数の自動調整は対象外です。ローカルSeederの返金済みサンプルは状態表示用で、付与台帳を持たせていません。
+
+参照先は [StripeのWebhook検証と再送](https://docs.stripe.com/webhooks#event-delivery-behaviors) と [Stripeの決済最低額](https://docs.stripe.com/currencies#minimum-and-maximum-charge-amounts) です。

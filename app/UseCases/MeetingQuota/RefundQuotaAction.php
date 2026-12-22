@@ -22,12 +22,16 @@ final class RefundQuotaAction
      */
     public function __invoke(User $user, string $meetingId): MeetingQuotaTransaction
     {
-        return DB::transaction(fn () => MeetingQuotaTransaction::create([
-            'user_id' => $user->id,
-            'type' => MeetingQuotaTransactionType::Refunded,
-            'amount' => 1,
-            'related_meeting_id' => $meetingId,
-            'occurred_at' => now(),
-        ]));
+        return DB::transaction(function () use ($user, $meetingId): MeetingQuotaTransaction {
+            User::withTrashed()->lockForUpdate()->findOrFail($user->id);
+
+            return MeetingQuotaTransaction::create([
+                'user_id' => $user->id,
+                'type' => MeetingQuotaTransactionType::Refunded,
+                'amount' => 1,
+                'related_meeting_id' => $meetingId,
+                'occurred_at' => now(),
+            ]);
+        });
     }
 }
