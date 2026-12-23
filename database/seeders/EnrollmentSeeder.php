@@ -9,14 +9,13 @@ use App\Enums\EnrollmentStatus;
 use App\Enums\TermType;
 use App\Enums\UserRole;
 use App\Enums\UserStatus;
-use App\Models\Certificate;
 use App\Models\Certification;
 use App\Models\Enrollment;
 use App\Models\EnrollmentStatusLog;
 use App\Models\User;
+use Database\Seeders\Support\SeedCertificate;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Seeder;
-use Illuminate\Support\Carbon;
 
 /**
  * 開発用 受講登録シーダー。
@@ -37,6 +36,8 @@ use Illuminate\Support\Carbon;
  */
 final class EnrollmentSeeder extends Seeder
 {
+    public function __construct(private readonly SeedCertificate $seedCertificate) {}
+
     /** @param list<string> $seededUserIds この初期投入で UserSeeder が作成したユーザーID。 */
     public function run(array $seededUserIds = []): void
     {
@@ -206,18 +207,22 @@ final class EnrollmentSeeder extends Seeder
 
             $passedAt = $pattern['state'] === 'passed' ? now()->subDays(7) : null;
 
-            $enrollment = $factory->create([
-                'exam_date' => $pattern['examDays'] === null
-                    ? null
-                    : now()->addDays($pattern['examDays'])->toDateString(),
-                'passed_at' => $passedAt,
-            ]);
+            $createEnrollment = function () use ($factory, $pattern, $passedAt, $student): Enrollment {
+                $enrollment = $factory->create([
+                    'exam_date' => $pattern['examDays'] === null
+                        ? null
+                        : now()->addDays($pattern['examDays'])->toDateString(),
+                    'passed_at' => $passedAt,
+                ]);
 
-            $this->seedStatusLogs($enrollment, $pattern['state'], $student);
+                $this->seedStatusLogs($enrollment, $pattern['state'], $student);
 
-            if ($pattern['state'] === 'passed') {
-                $this->issueCertificate($enrollment, $passedAt);
-            }
+                return $enrollment;
+            };
+
+            $enrollment = $pattern['state'] === 'passed'
+                ? $this->seedCertificate->forNewEnrollment($createEnrollment)
+                : $createEnrollment();
 
             $enrollmentIds[] = $enrollment->id;
         }
@@ -254,23 +259,5 @@ final class EnrollmentSeeder extends Seeder
                 'changed_reason' => '試験日超過による自動失敗',
             ]);
         }
-    }
-
-    /**
-     * passed Enrollment に対し、修了証(`certificates`)行を INSERT し PDF 実体も生成する。
-     *
-     * 受講生 enrollments.show の「修了済み → PDF DL リンク」と修了証 DL の実機確認用。
-     */
-    private function issueCertificate(Enrollment $enrollment, ?Carbon $passedAt): void
-    {
-        if (Certificate::query()->where('enrollment_id', $enrollment->id)->exists()) {
-            return;
-        }
-
-        $certificate = Certificate::factory()
-            ->forEnrollment($enrollment)
-            ->create([
-                'issued_at' => $passedAt ?? now(),
-            ]);
     }
 }

@@ -9,7 +9,6 @@ use App\Exceptions\Certification\CertificateAlreadyIssuedException;
 use App\Exceptions\Certification\EnrollmentNotPassedException;
 use App\Models\Certificate;
 use App\Models\Enrollment;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /**
@@ -33,9 +32,11 @@ final class IssueAction
             throw new EnrollmentNotPassedException;
         }
 
-        return DB::transaction(function () use ($enrollment) {
+        $connection = $enrollment->getConnection();
+
+        return $connection->transaction(function () use ($enrollment, $connection) {
             // 二重発行ガード: lockForUpdate で同時呼出を直列化し、enrollment_id UNIQUE 違反を例外メッセージ判別ではなく事前 SELECT で確定検出する
-            $existing = Certificate::query()
+            $existing = Certificate::on($connection->getName())
                 ->where('enrollment_id', $enrollment->id)
                 ->lockForUpdate()
                 ->first();
@@ -44,7 +45,7 @@ final class IssueAction
                 throw new CertificateAlreadyIssuedException;
             }
 
-            return Certificate::create([
+            return Certificate::on($connection->getName())->create([
                 'user_id' => $enrollment->user_id,
                 'enrollment_id' => $enrollment->id,
                 'certification_id' => $enrollment->certification_id,
