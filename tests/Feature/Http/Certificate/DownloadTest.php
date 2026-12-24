@@ -44,41 +44,15 @@ class DownloadTest extends TestCase
         foreach ([$owner, $coach, $admin] as $actor) {
             $response = $this->actingAs($actor)->get($url);
             $this->assertPdf($response, $certificate);
-            $this->assertSuggestedFilename($response, '修了証_基本情報技術者試験_西之園春香.pdf');
         }
 
         $owner->update(['status' => 'graduated']);
         $response = $this->actingAs($owner)->get($url);
         $this->assertPdf($response, $certificate);
-        $this->assertSuggestedFilename($response, '修了証_基本情報技術者試験_西之園春香.pdf');
         $this->assertSame($originalPath, $certificate->fresh()->pdf_path);
         $this->assertSame(self::PDF, $disk->get($originalPath));
         $this->assertSame('西之園 春香', $owner->fresh()->name);
         $this->assertSame('基本情報　技術者 試験', $certificate->certification->fresh()->name);
-    }
-
-    #[DataProvider('filenameCases')]
-    public function test_download_sanitizes_the_suggested_filename(string $qualification, string $name, ?string $expected): void
-    {
-        $disk = Storage::fake('private');
-        $certificate = $this->certificate();
-        $disk->put($certificate->pdf_path, self::PDF);
-        $certificate->certification->update(['name' => $qualification]);
-        $certificate->user->update(['name' => $name]);
-
-        $response = $this->actingAs($certificate->user)->get(route('certificates.download', $certificate));
-        $this->assertPdf($response, $certificate);
-        $this->assertDoesNotMatchRegularExpression('/[\x00-\x1F\x7F]/', $response->headers->get('Content-Disposition'));
-        $this->assertSuggestedFilename($response, $expected);
-    }
-
-    public static function filenameCases(): array
-    {
-        return [
-            'path separators and unsafe characters' => ["基/本\\情:報*技?術\"者<試>験|\r\n", "西\x01之園　春 香\u{202E}", '修了証_基本情報技術者試験_西之園春香.pdf'],
-            'long multibyte names' => [str_repeat('資', 100), str_repeat('名', 200), '修了証_'.str_repeat('資', 36).'_'.str_repeat('名', 36).'.pdf'],
-            'empty after sanitizing' => ['基本情報技術者試験', '　 /:*?<>|', null],
-        ];
     }
 
     public function test_current_assignment_controls_access_to_a_previously_issued_certificate(): void
@@ -246,25 +220,9 @@ class DownloadTest extends TestCase
     {
         $response->assertOk()->assertHeader('Content-Type', 'application/pdf')
             ->assertDownload('certificate-'.$certificate->id.'.pdf');
+        $this->assertStringNotContainsString('filename*=', $response->headers->get('Content-Disposition'));
         $this->assertStringContainsString('private', $response->headers->get('Cache-Control'));
         $this->assertStringContainsString('no-store', $response->headers->get('Cache-Control'));
         $this->assertSame(self::PDF, $response->getContent());
-    }
-
-    private function assertSuggestedFilename(TestResponse $response, ?string $expected): void
-    {
-        $header = $response->headers->get('Content-Disposition');
-
-        if ($expected === null) {
-            $this->assertStringNotContainsString('filename*=', $header);
-
-            return;
-        }
-
-        $this->assertMatchesRegularExpression("/; ?filename\\*=(?i:utf-8)''([^;]+)$/", $header);
-        $filename = rawurldecode(substr($header, strpos($header, "''") + 2));
-        $this->assertSame($expected, $filename);
-        $this->assertTrue(mb_check_encoding($filename, 'UTF-8'));
-        $this->assertLessThanOrEqual(255, strlen($filename));
     }
 }

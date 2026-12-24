@@ -33,26 +33,13 @@ class DownloadCertificateController extends Controller
                 : response()->view('errors.certificate-pdf-not-found', ['message' => self::MISSING_PDF], 404);
         }
 
-        $fallback = 'certificate-'.$certificate->id.'.pdf';
-        $qualification = $this->filenamePart($certificate->certification?->name);
-        $recipient = $this->filenamePart($certificate->user()->withTrashed()->first()?->name);
-        $filename = $qualification !== '' && $recipient !== ''
-            ? "修了証_{$qualification}_{$recipient}.pdf"
-            : $fallback;
+        $filename = 'certificate-'.$certificate->id.'.pdf';
 
         return response($contents, 200, [
             'Content-Type' => 'application/pdf',
-            'Content-Disposition' => HeaderUtils::makeDisposition(HeaderUtils::DISPOSITION_ATTACHMENT, $filename, $fallback),
+            'Content-Disposition' => HeaderUtils::makeDisposition(HeaderUtils::DISPOSITION_ATTACHMENT, $filename),
             'Cache-Control' => 'private, no-store',
         ]);
-    }
-
-    private function filenamePart(?string $value): string
-    {
-        $clean = preg_replace('~[\p{Z}\p{C}/\x{005C}:*?"<>|]+~u', '', $value ?? '') ?? '';
-
-        // Reserve bytes for the prefix, separators and .pdf without splitting a UTF-8 character.
-        return trim(mb_strcut($clean, 0, 110, 'UTF-8'), '.');
     }
 
     private function readPdf(string $path): ?string
