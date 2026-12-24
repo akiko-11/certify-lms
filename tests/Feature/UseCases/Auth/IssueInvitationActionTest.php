@@ -11,7 +11,6 @@ use App\Enums\UserStatus;
 use App\Exceptions\Auth\EmailAlreadyRegisteredException;
 use App\Exceptions\Auth\InvalidInvitationPlanException;
 use App\Exceptions\Auth\PendingInvitationAlreadyExistsException;
-use App\Mail\InvitationMail;
 use App\Models\Invitation;
 use App\Models\Plan;
 use App\Models\User;
@@ -223,9 +222,11 @@ class IssueInvitationActionTest extends TestCase
         $admin = User::factory()->admin()->create();
         $plan = $this->plan();
 
-        app(IssueInvitationAction::class)('mailtest@example.test', UserRole::Student, $plan, $admin);
+        $invitation = app(IssueInvitationAction::class)('mailtest@example.test', UserRole::Student, $plan, $admin);
 
-        Mail::assertQueued(InvitationMail::class, fn (InvitationMail $mail) => $mail->hasTo('mailtest@example.test'));
+        $this->assertDatabaseHas('jobs', ['queue' => 'invitation-mail']);
+        $this->assertDatabaseHas('invitation_mail_deliveries', ['invitation_id' => $invitation->id]);
+        Mail::assertNothingOutgoing();
     }
 
     public function test_inserts_user_status_log_with_invited_status_on_new_user_insert(): void

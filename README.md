@@ -260,6 +260,25 @@ PHP CLI の `pcntl` を有効にし、停止猶予は親 Job の上限120秒よ�
 使用してください。`failover` や `roundrobin` などの複合輸送が選ばれている場合は、
 通知 Worker が送信前に失敗を記録します。認証メールの輸送設定には影響しません。
 
+### 招待メールの配信
+
+招待の発行・再送は、招待と配信依頼の保存が成功した時点で受け付けます。配信依頼は commit 後に
+DB キューへ投入されます。既存の通知 Worker に加えて、招待メール用 Worker を起動します。
+
+```bash
+sail artisan queue:work database --queue=invitation-mail --tries=4 --timeout=60
+```
+
+- commit 後の初期投入失敗は `failed_jobs` には入りません。ログの招待 ID を指定し、
+  `sail artisan invitations:enqueue-pending --id=<招待ID>` で未投入分を回収します。
+- 一時障害は初回を含む最大4試行で、待機は10秒、30秒、60秒です。安全に再試行できる上限超過は、
+  原因を解消してから `sail artisan queue:retry <UUID>` で再投入します。
+- 送達不明、送信済み、取消・期限切れ等によるスキップの状態では、通常の再投入で送信しません。
+  送達不明時はSMTP側の受理記録を確認してください。再送操作は新しい招待を発行します。
+- ロールバック前に招待メールの発火を止め、未投入依頼、キュー残件、失敗 Job、
+  送達不明の状態を確認してください。必要な配信記録を退避し、招待 Worker を停止してから
+  招待メールの migration を戻します。
+
 ### 通知 Migration のロールバック
 
 1. HTTP と Scheduler からの新規配信の発火を停止します。
