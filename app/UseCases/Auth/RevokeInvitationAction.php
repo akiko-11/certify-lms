@@ -46,10 +46,12 @@ final class RevokeInvitationAction
         bool $cascadeWithdrawUser = true,
     ): void {
         DB::transaction(function () use ($invitation, $admin, $cascadeWithdrawUser) {
-            if ($invitation->status !== InvitationStatus::Pending) {
+            $locked = Invitation::query()->lockForUpdate()->find($invitation->id);
+            if ($locked?->status !== InvitationStatus::Pending) {
                 throw new InvitationNotPendingException;
             }
 
+            $invitation->setRawAttributes($locked->getAttributes(), true)->unsetRelations();
             $invitation->forceFill([
                 'status' => InvitationStatus::Revoked,
                 'revoked_at' => now(),

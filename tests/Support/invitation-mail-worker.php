@@ -63,10 +63,30 @@ $pause = static function (string $stage): void {
 if ($mode === 'preparing') {
     $app['events']->listen(MessageSending::class, static fn () => $pause('PREPARING'));
 }
-if ($mode === 'sending') {
-    DB::listen(static function (QueryExecuted $query) use ($pause): void {
+if ($mode === 'before-send-claim') {
+    DB::connection()->beforeExecuting(static function (string $sql, array $bindings) use ($id): void {
+        if ((str_contains($sql, 'from `invitations`') && str_ends_with($sql, 'for update') && in_array($id, $bindings, true))
+            || (str_starts_with($sql, 'update `invitation_mail_deliveries`') && in_array('sending', $bindings, true))) {
+            echo "CLAIM\n";
+            flush();
+            fgets(STDIN);
+        }
+    });
+}
+if ($mode === 'sending' || $mode === 'after-send-claim') {
+    DB::listen(static function (QueryExecuted $query) use ($mode, $pause): void {
         if (str_starts_with($query->sql, 'update `invitation_mail_deliveries`') && in_array('sending', $query->bindings, true)) {
-            $pause('SENDING');
+            DB::afterCommit(static function () use ($mode, $pause): void {
+                if ($mode === 'sending') {
+                    $pause('SENDING');
+
+                    return;
+                }
+
+                echo "SENDING\n";
+                flush();
+                fgets(STDIN);
+            });
         }
     });
 }

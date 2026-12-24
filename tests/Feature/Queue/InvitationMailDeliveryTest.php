@@ -14,6 +14,8 @@ use App\Models\User;
 use App\Services\NotificationMailTransport;
 use App\Services\NotificationSmtpTemporaryRejection;
 use App\UseCases\Auth\IssueInvitationAction;
+use App\UseCases\Auth\OnboardAction;
+use App\UseCases\Auth\RevokeInvitationAction;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Env;
 use Illuminate\Support\Facades\DB;
@@ -24,6 +26,7 @@ use Illuminate\Support\Str;
 use PHPUnit\Framework\Attributes\TestWith;
 use RuntimeException;
 use Symfony\Component\Mailer\Exception\TransportException;
+use Symfony\Component\Process\InputStream;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
@@ -351,6 +354,78 @@ class InvitationMailDeliveryTest extends TestCase
 
         $this->assertDatabaseCount('jobs', 1);
         $this->assertNotNull(InvitationMailDelivery::findOrFail($invitation->id)->enqueued_at);
+    }
+
+    #[TestWith(['revoke'])]
+    #[TestWith(['resend'])]
+    #[TestWith(['accept'])]
+    public function test_committed_invitation_change_prevents_a_waiting_worker_from_sending(string $change): void
+    {
+        $invitation = $this->issue();
+        $admin = User::factory()->admin()->create();
+        $worker = $this->worker('before-send-claim', $invitation->id);
+        $input = new InputStream;
+        $worker->setInput($input);
+        $replacement = null;
+        DB::beginTransaction();
+
+        try {
+            if ($change === 'resend') {
+                $replacement = app(IssueInvitationAction::class)($invitation->email, UserRole::Coach, null, $admin, force: true);
+            } elseif ($change === 'accept') {
+                app(OnboardAction::class)($invitation, [
+                    'name' => 'Invited Coach',
+                    'password' => 'unused-test-password',
+                    'meeting_url' => 'https://example.test/meeting',
+                ]);
+            } else {
+                app(RevokeInvitationAction::class)($invitation, $admin);
+            }
+
+            $worker->start();
+            $this->waitForOutput($worker, 'CLAIM');
+            DB::commit();
+            $input->write("\n");
+            $input->close();
+
+            $this->assertSame(0, $worker->wait());
+            $this->assertSame('skipped', InvitationMailDelivery::findOrFail($invitation->id)->status->value);
+            $this->assertStringContainsString($replacement ? '"messages":1' : '"messages":0', $worker->getOutput());
+            if ($replacement !== null) {
+                $this->assertSame('sent', InvitationMailDelivery::findOrFail($replacement->id)->status->value);
+            }
+        } finally {
+            DB::rollBack(0);
+            $worker->stop(0);
+        }
+    }
+
+    public function test_worker_can_finish_its_committed_send_claim_after_revocation_without_duplicates(): void
+    {
+        $invitation = $this->issue();
+        $worker = $this->worker('after-send-claim', $invitation->id);
+        $input = new InputStream;
+        $worker->setInput($input);
+        $worker->start();
+
+        try {
+            $this->waitForOutput($worker, 'SENDING');
+            $this->assertSame('sending', InvitationMailDelivery::findOrFail($invitation->id)->status->value);
+
+            // Cancellation and duplicate processing must finish while the first worker is paused before transport.
+            app(RevokeInvitationAction::class)($invitation, User::factory()->admin()->create());
+            Queue::connection('database')->push(new SendInvitationMailJob($invitation->id), queue: 'invitation-mail');
+            $this->assertWorkerResult($this->worker(), ['messages' => 0, 'matches' => false]);
+
+            $input->write("\n");
+            $input->close();
+            $this->assertSame(0, $worker->wait());
+            $this->assertStringContainsString('"messages":1', $worker->getOutput());
+            $this->assertSame('sent', InvitationMailDelivery::findOrFail($invitation->id)->status->value);
+            $this->assertDatabaseCount('jobs', 0);
+        } finally {
+            $worker->stop(0);
+        }
     }
 
     #[TestWith(['preparing', 'PREPARING', 'sent'])]

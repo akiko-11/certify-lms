@@ -43,7 +43,12 @@ final class OnboardAction
     public function __invoke(Invitation $invitation, array $validated): User
     {
         $user = DB::transaction(function () use ($invitation, $validated) {
-            $invitation->refresh();
+            $locked = Invitation::query()->lockForUpdate()->find($invitation->id);
+            if ($locked === null) {
+                throw new InvalidInvitationTokenException;
+            }
+
+            $invitation->setRawAttributes($locked->getAttributes(), true)->unsetRelations();
             $user = $invitation->user;
 
             if (

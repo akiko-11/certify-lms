@@ -91,14 +91,7 @@ final class SendInvitationMailJob implements ShouldQueue
             }
 
             $sent = $transport->sendMailable(new InvitationMail($invitation), function () use ($token, &$enteredTransport, &$skipped): bool {
-                if ($this->usableInvitation() === null) {
-                    $this->transition($token, Status::Preparing, Status::Skipped);
-                    $skipped = true;
-
-                    return false;
-                }
-
-                $enteredTransport = $this->transition($token, Status::Preparing, Status::Sending);
+                $enteredTransport = $this->claimSend($token);
                 $skipped = ! $enteredTransport;
 
                 return $enteredTransport;
@@ -174,8 +167,29 @@ final class SendInvitationMailJob implements ShouldQueue
     {
         $invitation = Invitation::query()->with('user')->find($this->invitationId);
 
+        return $this->canSend($invitation) ? $invitation : null;
+    }
+
+    private function claimSend(string $token): bool
+    {
+        return DB::transaction(function () use ($token): bool {
+            // Lock the invitation before changing the delivery state, then commit before handing off to SMTP.
+            $invitation = Invitation::query()->with('user')->lockForUpdate()->find($this->invitationId);
+
+            if (! $this->canSend($invitation)) {
+                $this->transition($token, Status::Preparing, Status::Skipped);
+
+                return false;
+            }
+
+            return $this->transition($token, Status::Preparing, Status::Sending);
+        });
+    }
+
+    private function canSend(?Invitation $invitation): bool
+    {
         return $invitation?->isUsable() && $invitation->user?->status === UserStatus::Invited
-            && ! $invitation->user->trashed() ? $invitation : null;
+            && ! $invitation->user->trashed();
     }
 
     private function transition(string $token, Status $from, Status $to, ?string $reason = null): bool
