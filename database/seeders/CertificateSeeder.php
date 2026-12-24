@@ -9,18 +9,17 @@ use App\Enums\EnrollmentStatus;
 use App\Enums\TermType;
 use App\Enums\UserRole;
 use App\Enums\UserStatus;
-use App\Models\Certificate;
 use App\Models\Certification;
 use App\Models\Enrollment;
 use App\Models\EnrollmentStatusLog;
 use App\Models\User;
+use Database\Seeders\Support\SeedCertificate;
 use Illuminate\Database\Seeder;
-use Illuminate\Support\Str;
 
 /**
  * 卒業生向けの修了証 + 過去 Enrollment 補完シーダー。
  *
- * `EnrollmentSeeder::issueCertificate()` は in_progress 受講生の passed Enrollment に対し
+ * `EnrollmentSeeder` は in_progress 受講生の passed Enrollment に対し
  * 既に Certificate を発行している(動作確認用 demo)。本 Seeder はそれを残しつつ、
  * `UserSeeder` で生成される graduated 受講生 3 名に過去 Enrollment + Certificate を補完して
  * 「修了 → 卒業」フローの履歴を画面で見える状態にする。
@@ -35,6 +34,8 @@ use Illuminate\Support\Str;
  */
 final class CertificateSeeder extends Seeder
 {
+    public function __construct(private readonly SeedCertificate $seedCertificate) {}
+
     public function run(): void
     {
         $graduatedStudents = User::query()
@@ -51,7 +52,9 @@ final class CertificateSeeder extends Seeder
 
         $publishedCertifications = Certification::query()
             ->where('status', CertificationStatus::Published->value)
+            ->with('coaches')
             ->orderBy('created_at')
+            ->orderBy('id')
             ->get();
 
         if ($publishedCertifications->isEmpty()) {
@@ -60,14 +63,15 @@ final class CertificateSeeder extends Seeder
             return;
         }
 
-        foreach ($graduatedStudents as $i => $student) {
-            $certification = $publishedCertifications->get($i % $publishedCertifications->count());
-            if ($certification === null) {
-                continue;
-            }
+        // Prioritize one qualification per single assigned coach so the demo covers access and denial.
+        $singleCoachCertifications = $publishedCertifications
+            ->filter(fn (Certification $certification): bool => $certification->coaches->count() === 1)
+            ->unique(fn (Certification $certification): string => $certification->coaches->first()->id);
+        $targets = $singleCoachCertifications->concat($publishedCertifications->diff($singleCoachCertifications))->values();
 
-            $enrollment = $this->createPastEnrollment($student, $certification, $i);
-            $this->issueCertificateForEnrollment($enrollment);
+        foreach ($graduatedStudents as $i => $student) {
+            $certification = $targets->get($i % $targets->count());
+            $this->seedCertificate->forNewEnrollment(fn () => $this->createPastEnrollment($student, $certification, $i));
         }
     }
 
@@ -112,21 +116,5 @@ final class CertificateSeeder extends Seeder
         ]);
 
         return $enrollment;
-    }
-
-    /**
-     * Certificate を 1 件発行する。
-     */
-    private function issueCertificateForEnrollment(Enrollment $enrollment): void
-    {
-        $issuedAt = $enrollment->passed_at ?? now();
-
-        $certificate = Certificate::factory()
-            ->forEnrollment($enrollment)
-            ->state([
-                'pdf_path' => 'certificates/'.Str::ulid().'.pdf',
-                'issued_at' => $issuedAt,
-            ])
-            ->create();
     }
 }

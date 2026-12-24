@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Feature\Http\Enrollment;
 
 use App\Enums\EnrollmentStatus;
+use App\Exceptions\Certification\CertificatePdfException;
 use App\Models\Certification;
 use App\Models\Chapter;
 use App\Models\Enrollment;
@@ -14,8 +15,12 @@ use App\Models\Part;
 use App\Models\Section;
 use App\Models\SectionProgress;
 use App\Models\User;
+use App\Services\CertificatePdfService;
 use App\Services\Learning\ProgressSummary;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Storage;
+use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 use Tests\TestCase;
 
 /**
@@ -280,6 +285,7 @@ class EnrollmentControllerTest extends TestCase
 
     public function test_receive_certificate_succeeds_when_eligible(): void
     {
+        $disk = Storage::fake('private');
         $student = User::factory()->student()->inProgress()->create();
         $certification = Certification::factory()->published()->create();
         $enrollment = Enrollment::factory()->for($student)->for($certification)->learning()->create();
@@ -288,9 +294,38 @@ class EnrollmentControllerTest extends TestCase
 
         $response = $this->actingAs($student)->post(route('enrollments.receiveCertificate', $enrollment));
 
-        $response->assertRedirect(route('enrollments.show', $enrollment));
+        $response->assertRedirect(route('enrollments.show', $enrollment))
+            ->assertSessionHas('success', '修了証を発行しました。おめでとうございます！');
+        $disk->assertExists($enrollment->certificate()->sole()->pdf_path);
         $this->assertSame(EnrollmentStatus::Passed, $enrollment->fresh()->status);
         $this->assertDatabaseHas('certificates', ['enrollment_id' => $enrollment->id]);
+    }
+
+    #[DataProvider('pdfFailureFormats')]
+    public function test_receive_certificate_returns_a_fixed_pdf_failure_message(bool $json): void
+    {
+        $student = User::factory()->student()->inProgress()->create();
+        $enrollment = Enrollment::factory()->for($student)->learning()->create();
+        $exam = MockExam::factory()->for($enrollment->certification)->create(['is_published' => true]);
+        MockExamSession::factory()->for($enrollment)->for($exam)->create(['pass' => true]);
+        $this->mock(CertificatePdfService::class)->shouldReceive('store')->once()->andThrow(
+            new CertificatePdfException(CertificatePdfException::GENERATION, new RuntimeException('internal renderer detail')),
+        );
+        $url = route('enrollments.receiveCertificate', $enrollment);
+        $message = '修了証の発行に失敗しました。時間をおいて再度お試しください。';
+        $this->actingAs($student);
+
+        if ($json) {
+            $this->postJson($url)->assertStatus(500)->assertExactJson(['message' => $message]);
+        } else {
+            $detail = route('enrollments.show', $enrollment);
+            $this->from($detail)->post($url)->assertRedirect($detail)->assertSessionHas('error', $message);
+        }
+    }
+
+    public static function pdfFailureFormats(): array
+    {
+        return ['HTML' => [false], 'JSON' => [true]];
     }
 
     public function test_receive_certificate_returns_409_when_not_eligible(): void
