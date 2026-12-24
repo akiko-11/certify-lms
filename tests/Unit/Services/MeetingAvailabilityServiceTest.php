@@ -9,19 +9,21 @@ use App\Models\Certification;
 use App\Models\CoachAvailability;
 use App\Models\Meeting;
 use App\Models\User;
+use App\Services\GoogleCalendarService;
 use App\Services\MeetingAvailabilityService;
 use Carbon\Carbon;
 use Google\Client;
 use GuzzleHttp\Client as HttpClient;
-use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
 use RuntimeException;
+use Tests\Support\GoogleCalendarMockHandler;
 use Tests\TestCase;
 
 class MeetingAvailabilityServiceTest extends TestCase
@@ -180,8 +182,40 @@ class MeetingAvailabilityServiceTest extends TestCase
             ->firstWhere('slot_start', $slot)['available_coach_count']);
     }
 
+    #[Group('external-api')]
+    #[Group('google-calendar')]
+    public function test_slots_exclude_both_google_busy_periods_and_lms_bookings(): void
+    {
+        $certification = Certification::factory()->published()->create();
+        $coach = User::factory()->coach()->create();
+        $this->attachCoach($certification, $coach);
+        CoachAvailability::factory()->forCoach($coach)->monday()->timeRange('09:00:00', '12:00:00')->create();
+        $coach->googleCredential()->create([
+            'google_account_id' => 'fixture-calendar',
+            'access_token' => 'fixture-access',
+            'refresh_token' => 'fixture-refresh',
+            'expires_at' => now()->addHour(),
+            'connected_at' => now(),
+        ]);
+        $day = Carbon::parse('2026-06-01');
+        Meeting::factory()->reserved()->forCoach($coach)->create(['scheduled_at' => $day->copy()->setTime(10, 0)]);
+        $this->mock(GoogleCalendarService::class)->shouldReceive('busyPeriods')->once()->withArgs(
+            fn (User $user, string $account, Carbon $start, Carbon $end): bool => $user->is($coach)
+                && $account === 'fixture-calendar' && $start->equalTo($day) && $end->equalTo($day->copy()->addDay()),
+        )->andReturn(['account_id' => 'fixture-calendar', 'periods' => [
+            ['start' => $day->copy()->setTime(9, 0), 'end' => $day->copy()->setTime(10, 0)],
+        ]]);
+
+        $slots = app(MeetingAvailabilityService::class)->slotsForCertification($certification, $day);
+
+        $this->assertSame(['11:00'], $slots->map(fn (array $slot) => $slot['slot_start']->format('H:i'))->all());
+        $this->assertSame([1], $slots->pluck('available_coach_count')->all());
+    }
+
     #[TestWith([200, ['09:00', '11:00', '12:00'], [2, 2, 2]])]
     #[TestWith([503, ['09:00', '10:00', '11:00', '12:00'], [2, 1, 2, 2]])]
+    #[Group('external-api')]
+    #[Group('google-calendar')]
     public function test_display_batches_free_busy_and_falls_back_to_lms_on_failure(
         int $status,
         array $expectedTimes,
@@ -209,7 +243,7 @@ class MeetingAvailabilityServiceTest extends TestCase
             ]]],
         ], JSON_THROW_ON_ERROR));
         $history = [];
-        $handler = HandlerStack::create(new MockHandler([$response]));
+        $handler = HandlerStack::create(new GoogleCalendarMockHandler([$response]));
         $handler->push(Middleware::history($history));
         $client = new Client;
         $client->setHttpClient(new HttpClient(['handler' => $handler]));

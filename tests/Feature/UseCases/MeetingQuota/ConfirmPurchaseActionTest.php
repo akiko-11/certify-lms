@@ -16,10 +16,13 @@ use App\UseCases\MeetingQuota\ConfirmPurchaseAction;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\Group;
 use Stripe\Checkout\Session;
 use Stripe\Event;
 use Tests\TestCase;
 
+#[Group('external-api')]
+#[Group('stripe')]
 class ConfirmPurchaseActionTest extends TestCase
 {
     use RefreshDatabase;

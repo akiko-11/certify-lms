@@ -11,19 +11,21 @@ use App\Services\GoogleCalendarException;
 use App\Services\GoogleCalendarService;
 use Google\Client;
 use GuzzleHttp\Client as HttpClient;
-use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Response;
+use Illuminate\Contracts\Session\Session;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Log;
+use PHPUnit\Framework\Attributes\Group;
 use RuntimeException;
+use Tests\Support\GoogleCalendarMockHandler;
 use Tests\TestCase;
 
 class GoogleCalendarTest extends TestCase
 {
     use RefreshDatabase;
 
-    private MockHandler $http;
+    private GoogleCalendarMockHandler $http;
 
     protected function setUp(): void
     {
@@ -35,7 +37,7 @@ class GoogleCalendarTest extends TestCase
             'redirect_uri' => 'http://localhost/settings/google-calendar/callback',
         ]]);
 
-        $this->http = new MockHandler;
+        $this->http = new GoogleCalendarMockHandler;
         $client = new class extends Client
         {
             public function verifyIdToken($idToken = null): array|false
@@ -47,6 +49,8 @@ class GoogleCalendarTest extends TestCase
         $this->app->instance(Client::class, $client);
     }
 
+    #[Group('external-api')]
+    #[Group('google-calendar')]
     public function test_coach_can_connect_and_the_state_cannot_be_reused(): void
     {
         $coach = User::factory()->coach()->create();
@@ -93,6 +97,8 @@ class GoogleCalendarTest extends TestCase
         }
     }
 
+    #[Group('external-api')]
+    #[Group('google-calendar')]
     public function test_invalid_expired_or_denied_callbacks_preserve_credentials(): void
     {
         $coach = User::factory()->coach()->create();
@@ -112,6 +118,8 @@ class GoogleCalendarTest extends TestCase
         $this->assertSame('old-access-token', $credential->fresh()->access_token);
     }
 
+    #[Group('external-api')]
+    #[Group('google-calendar')]
     public function test_account_already_connected_to_another_coach_is_rejected(): void
     {
         $owner = User::factory()->coach()->create();
@@ -125,6 +133,8 @@ class GoogleCalendarTest extends TestCase
         $this->assertDatabaseMissing('google_credentials', ['user_id' => $coach->id]);
     }
 
+    #[Group('external-api')]
+    #[Group('google-calendar')]
     public function test_reconnect_only_reuses_refresh_token_for_same_account(): void
     {
         $coach = User::factory()->coach()->create();
@@ -143,6 +153,8 @@ class GoogleCalendarTest extends TestCase
         $this->assertSame('fixture-access-token', $credential->fresh()->access_token);
     }
 
+    #[Group('external-api')]
+    #[Group('google-calendar')]
     public function test_disconnect_removes_credentials_even_if_revocation_fails_and_preserves_mapping(): void
     {
         $meeting = Meeting::factory()->create();
@@ -169,6 +181,8 @@ class GoogleCalendarTest extends TestCase
         $this->assertSame('token=old-refresh-token', (string) $this->http->getLastRequest()->getBody());
     }
 
+    #[Group('external-api')]
+    #[Group('google-calendar')]
     public function test_refresh_persists_rotated_token_and_removes_only_revoked_credentials(): void
     {
         $coach = User::factory()->coach()->create();
@@ -195,6 +209,32 @@ class GoogleCalendarTest extends TestCase
         $this->http->append(new Response(400, ['Content-Type' => 'application/json'], '{"error":"invalid_grant"}'));
         $this->assertNull($service->calendarFor($coach));
         $this->assertModelMissing($credential);
+    }
+
+    #[Group('external-api')]
+    #[Group('google-calendar')]
+    public function test_settings_delegate_calendar_link_and_unlink_operations(): void
+    {
+        $coach = User::factory()->coach()->create();
+        $this->actingAs($coach)->withSession(['fixture-state' => 'session-value']);
+        $matchesSession = fn (User $user, Session $session): bool => $user->is($coach)
+            && $session->get('fixture-state') === 'session-value';
+        $query = ['state' => 'fixture-state', 'code' => 'fixture-code'];
+        $authorizationUrl = 'https://accounts.google.com/o/oauth2/auth?state=fixture-state';
+        $calendar = $this->mock(GoogleCalendarService::class);
+        $calendar->shouldReceive('authorizationUrl')->once()->withArgs($matchesSession)->andReturn($authorizationUrl);
+        $calendar->shouldReceive('connect')->once()->withArgs(
+            fn (User $user, Session $session, array $parameters): bool => $matchesSession($user, $session) && $parameters === $query,
+        );
+        $calendar->shouldReceive('disconnect')->once()->withArgs($matchesSession);
+
+        $this->get(route('settings.google-calendar.redirect'))->assertRedirect($authorizationUrl);
+        $this->get(route('settings.google-calendar.callback', $query))
+            ->assertRedirect(route('settings.availability.index'))->assertSessionHas('success');
+        $this->delete(route('settings.google-calendar.destroy'))
+            ->assertRedirect(route('settings.availability.index'))->assertSessionHas('success');
+
+        $this->assertCount(0, $this->http);
     }
 
     private function withState(User $coach, ?int $expiresAt = null): self

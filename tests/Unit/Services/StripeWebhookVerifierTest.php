@@ -7,9 +7,12 @@ namespace Tests\Unit\Services;
 use App\Enums\StripeWebhookResult;
 use App\Services\StripeWebhookVerifier;
 use App\UseCases\MeetingQuota\HandleStripeWebhookAction;
+use PHPUnit\Framework\Attributes\Group;
 use Stripe\Event;
 use Tests\TestCase;
 
+#[Group('external-api')]
+#[Group('stripe')]
 class StripeWebhookVerifierTest extends TestCase
 {
     private const SECRET = 'whsec_fixture_only';

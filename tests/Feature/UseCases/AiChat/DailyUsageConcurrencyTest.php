@@ -14,10 +14,13 @@ use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
+#[Group('external-api')]
+#[Group('gemini')]
 class DailyUsageConcurrencyTest extends TestCase
 {
     use DatabaseMigrations;

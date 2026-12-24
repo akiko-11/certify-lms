@@ -18,6 +18,8 @@ use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Stripe\Checkout\Session;
 use Tests\TestCase;
 
@@ -32,6 +34,8 @@ class StartPurchaseActionTest extends TestCase
         config(['stripe.mode' => 'test', 'stripe.secret_key' => 'sk_test_fixture']);
     }
 
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_starts_checkout_for_one_pack_after_committing_the_purchase(): void
     {
         $buyer = $this->buyer();
@@ -150,6 +154,8 @@ class StartPurchaseActionTest extends TestCase
         ];
     }
 
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_sale_list_and_purchase_use_price_boundaries_and_allow_separate_operations(): void
     {
         $buyer = $this->buyer(['max_meetings' => 5, 'plan_started_at' => now()]);
@@ -169,6 +175,8 @@ class StartPurchaseActionTest extends TestCase
         $this->assertSame(5, $buyer->fresh()->max_meetings);
     }
 
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_unknown_result_reuses_exact_parameters_despite_changes_then_retrieves_saved_session(): void
     {
         $this->freezeSecond();
@@ -213,6 +221,8 @@ class StartPurchaseActionTest extends TestCase
         $this->assertDatabaseCount('meeting_quota_transactions', 0);
     }
 
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_a_rejected_request_and_retry_cutoff_do_not_turn_an_unresolved_purchase_into_failed(): void
     {
         $this->freezeSecond();
@@ -230,6 +240,8 @@ class StartPurchaseActionTest extends TestCase
         $this->assertDatabaseCount('meeting_quota_transactions', 0);
     }
 
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_first_proven_rejection_fails_and_allows_a_new_operation(): void
     {
         $buyer = $this->buyer();
@@ -250,6 +262,8 @@ class StartPurchaseActionTest extends TestCase
         $this->assertDatabaseCount('meeting_quota_transactions', 0);
     }
 
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_proven_rejection_after_an_uncertain_attempt_preserves_pending_and_parameters(): void
     {
         $buyer = $this->buyer();
@@ -276,6 +290,8 @@ class StartPurchaseActionTest extends TestCase
         $this->assertSame($first[0], Payment::sole()->checkout_parameters);
     }
 
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_late_rejection_cannot_overwrite_terminal_payment_or_a_started_retry(): void
     {
         $client = $this->mock(StripeCheckoutClient::class);
@@ -303,6 +319,8 @@ class StartPurchaseActionTest extends TestCase
         }
     }
 
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_invalid_configuration_creates_no_purchase_and_wrong_or_missing_session_mode_never_redirects(): void
     {
         $buyer = $this->buyer();
@@ -329,6 +347,8 @@ class StartPurchaseActionTest extends TestCase
         $this->assertSame(PaymentStatus::Pending, $stored->fresh()->status);
     }
 
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_session_save_failure_can_recover_the_same_payment_with_the_same_stripe_request(): void
     {
         $buyer = $this->buyer();
@@ -359,7 +379,9 @@ class StartPurchaseActionTest extends TestCase
         $this->assertDatabaseCount('payments', 1);
     }
 
-    /** @dataProvider earlyCompletionProvider */
+    #[DataProvider('earlyCompletionProvider')]
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_session_save_does_not_overwrite_an_early_completion(string $storedId): void
     {
         $buyer = $this->buyer();
@@ -392,6 +414,8 @@ class StartPurchaseActionTest extends TestCase
         return [['cs_test_start'], ['cs_test_different']];
     }
 
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_resume_checks_the_existing_sessions_payment_and_availability(): void
     {
         $buyer = $this->buyer();
@@ -407,6 +431,8 @@ class StartPurchaseActionTest extends TestCase
         $this->assertDatabaseCount('meeting_quota_transactions', 0);
     }
 
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_session_bound_to_another_payment_is_reported_without_enabling_retry(): void
     {
         $other = Payment::factory()->create(['stripe_checkout_session_id' => 'cs_test_start']);

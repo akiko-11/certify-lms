@@ -20,16 +20,17 @@ use App\UseCases\Meeting\StoreAction;
 use Carbon\Carbon;
 use Google\Client;
 use GuzzleHttp\Client as HttpClient;
-use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
 use Psr\Http\Message\RequestInterface;
 use RuntimeException;
+use Tests\Support\GoogleCalendarMockHandler;
 use Tests\TestCase;
 
 class StoreActionTest extends TestCase
@@ -133,6 +134,8 @@ class StoreActionTest extends TestCase
 
     #[TestWith([false])]
     #[TestWith([true])]
+    #[Group('external-api')]
+    #[Group('google-calendar')]
     public function test_booking_rechecks_google_after_displaying_an_available_slot(bool $switchAccount): void
     {
         [$enrollment, $student, $coach, $scheduledAt] = $this->prepareReservation();
@@ -174,7 +177,7 @@ class StoreActionTest extends TestCase
                 ]]]],
             ], JSON_THROW_ON_ERROR));
         };
-        $handler = HandlerStack::create(new MockHandler($responses));
+        $handler = HandlerStack::create(new GoogleCalendarMockHandler($responses));
         $handler->push(Middleware::history($history));
         $client = new Client;
         $client->setHttpClient(new HttpClient(['handler' => $handler]));

@@ -25,6 +25,7 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\ValidationException;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
@@ -47,6 +48,8 @@ class SendMessageTest extends TestCase
         ]);
     }
 
+    #[Group('external-api')]
+    #[Group('gemini')]
     public function test_success_and_failure_preserve_questions_and_share_usage_across_conversations(): void
     {
         $first = AiChatConversation::factory()->create();
@@ -93,6 +96,8 @@ class SendMessageTest extends TestCase
 
     #[TestWith([null])]
     #[TestWith(['カスタム相談です。{user_name}さんへ回答してください。'])]
+    #[Group('external-api')]
+    #[Group('gemini')]
     public function test_prompt_uses_environment_override_or_default_and_inserts_student_name(?string $override): void
     {
         $conversation = AiChatConversation::factory()->create();
@@ -124,6 +129,8 @@ class SendMessageTest extends TestCase
 
     #[TestWith([''])]
     #[TestWith(['氏名プレースホルダーなし'])]
+    #[Group('external-api')]
+    #[Group('gemini')]
     public function test_invalid_prompt_is_rejected_before_acceptance(string $override): void
     {
         $conversation = AiChatConversation::factory()->create();
@@ -207,6 +214,8 @@ class SendMessageTest extends TestCase
         $this->assertSame(1, AiChatDailyUsage::query()->sole()->send_count);
     }
 
+    #[Group('external-api')]
+    #[Group('gemini')]
     public function test_send_refuses_to_call_gemini_inside_an_outer_transaction(): void
     {
         $conversation = AiChatConversation::factory()->create();
@@ -220,6 +229,8 @@ class SendMessageTest extends TestCase
         $this->assertDatabaseCount('ai_chat_messages', 0);
     }
 
+    #[Group('external-api')]
+    #[Group('gemini')]
     public function test_scheduler_recovery_prevents_a_late_result_from_overwriting_new_response(): void
     {
         $conversation = AiChatConversation::factory()->create();
@@ -243,6 +254,8 @@ class SendMessageTest extends TestCase
         $this->assertSame(2, AiChatDailyUsage::query()->sole()->send_count);
     }
 
+    #[Group('external-api')]
+    #[Group('gemini')]
     public function test_prompt_contains_only_allowed_context_and_latest_successful_pairs(): void
     {
         $owner = AiChatConversation::factory()->create()->user;
@@ -293,6 +306,8 @@ class SendMessageTest extends TestCase
         $this->assertSame(1, AiChatDailyUsage::query()->sole()->send_count);
     }
 
+    #[Group('external-api')]
+    #[Group('gemini')]
     public function test_first_success_after_failure_generates_title_once(): void
     {
         config(['ai-chat.auto_title' => true, 'ai-chat.daily_limit' => 3]);
@@ -315,6 +330,8 @@ class SendMessageTest extends TestCase
         $this->assertSame(3, AiChatDailyUsage::query()->sole()->send_count);
     }
 
+    #[Group('external-api')]
+    #[Group('gemini')]
     public function test_manual_edit_during_title_generation_is_preserved(): void
     {
         config(['ai-chat.auto_title' => true]);
@@ -334,6 +351,8 @@ class SendMessageTest extends TestCase
         $this->assertSame(AiChatMessageStatus::Completed, $result['assistant_message']->status);
     }
 
+    #[Group('external-api')]
+    #[Group('gemini')]
     public function test_title_failure_keeps_successful_answer_and_existing_title(): void
     {
         config(['ai-chat.auto_title' => true]);

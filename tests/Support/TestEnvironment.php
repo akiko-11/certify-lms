@@ -19,7 +19,57 @@ final class TestEnvironment
 
     private const STORAGE_VARIABLE = 'CERTIFY_TEST_STORAGE';
 
+    private const JOURNAL_VARIABLE = 'CERTIFY_TEST_EXTERNAL_API_JOURNAL';
+
     private static ?PDO $session = null;
+
+    private static bool $ownsStorage = false;
+
+    public static function ownsStorage(): bool
+    {
+        return self::$ownsStorage;
+    }
+
+    public static function externalApiJournal(): string
+    {
+        $path = getenv(self::JOURNAL_VARIABLE);
+        if ($path === false || $path === '') {
+            throw new RuntimeException('No external API journal is available for this test run.');
+        }
+
+        return $path;
+    }
+
+    public static function retireExternalApiJournal(string $failedPath): void
+    {
+        if (self::externalApiJournal() !== $failedPath) {
+            throw new RuntimeException('The external API journal changed before it could be retired.');
+        }
+
+        // Leave the failed file in place for any existing worker and for suite cleanup.
+        // Publish an unavailable state first so allocation failure cannot silently reuse it.
+        self::setExternalApiJournal('');
+        $storage = getenv(self::STORAGE_VARIABLE);
+        if ($storage === false || ! is_dir($storage)) {
+            throw new RuntimeException('No test storage is available for a replacement external API journal.');
+        }
+        $path = $storage.'/external-api-attempts-'.bin2hex(random_bytes(16)).'.log';
+        $stream = @fopen($path, 'x');
+        if ($stream === false || ! @fclose($stream)) {
+            throw new RuntimeException('Could not initialize a replacement external API journal.');
+        }
+
+        self::setExternalApiJournal($path);
+    }
+
+    private static function setExternalApiJournal(string $path): void
+    {
+        if (! putenv(self::JOURNAL_VARIABLE.'='.$path)) {
+            throw new RuntimeException('Could not publish the external API journal path.');
+        }
+        $_ENV[self::JOURNAL_VARIABLE] = $path;
+        $_SERVER[self::JOURNAL_VARIABLE] = $path;
+    }
 
     public static function start(): void
     {
@@ -37,6 +87,7 @@ final class TestEnvironment
             throw new RuntimeException('Could not create the test storage directory.');
         }
 
+        self::$ownsStorage = true;
         register_shutdown_function(static function () use ($path): void {
             (new Filesystem)->deleteDirectory($path);
             self::$session = null;
@@ -51,6 +102,7 @@ final class TestEnvironment
         putenv(self::STORAGE_VARIABLE.'='.$path);
         $_ENV[self::STORAGE_VARIABLE] = $path;
         $_SERVER[self::STORAGE_VARIABLE] = $path;
+        self::setExternalApiJournal($path.'/external-api-attempts.log');
     }
 
     public static function configure(Application $app, bool $lockDatabase): void

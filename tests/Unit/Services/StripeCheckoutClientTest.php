@@ -6,11 +6,14 @@ namespace Tests\Unit\Services;
 
 use App\Exceptions\MeetingQuota\StripeCheckoutException;
 use App\Services\StripeCheckoutClient;
+use PHPUnit\Framework\Attributes\Group;
 use Stripe\ApiRequestor;
 use Stripe\HttpClient\CurlClient;
 use Stripe\Util\ApiVersion;
 use Tests\TestCase;
 
+#[Group('external-api')]
+#[Group('stripe')]
 class StripeCheckoutClientTest extends TestCase
 {
     public function test_installed_sdk_receives_the_timeouts_and_idempotency_key_without_network_retries(): void
