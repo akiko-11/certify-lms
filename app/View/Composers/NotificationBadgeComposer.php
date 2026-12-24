@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\View\Composers;
 
+use App\Enums\UserRole;
 use App\Services\NotificationFailureLog;
 use App\Services\NotificationVisibility;
 use Illuminate\Support\Facades\Route;
@@ -18,6 +19,7 @@ final class NotificationBadgeComposer
         $visibility = app(NotificationVisibility::class);
         $showLink = Route::has('notifications.index') && $user !== null && $visibility->canUseInbox($user);
         $view->with('showNotificationLink', $showLink);
+        $view->with('showNotificationPopover', $showLink || $user?->role === UserRole::Admin);
 
         if (! $showLink) {
             $view->with('notificationBadge', 0);

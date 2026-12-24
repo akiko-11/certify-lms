@@ -42,21 +42,32 @@
 
     <div class="flex-1"></div>
 
-    {{-- 通知一覧 --}}
-    @if ($showNotificationLink ?? false)
+    {{-- 通知ベルとポップオーバー --}}
+    @if ($showNotificationPopover ?? false)
+        @php($notificationTriggerTag = $showNotificationLink ? 'a' : 'button')
         <div class="relative">
-            <a
-                href="{{ route('notifications.index') }}"
+            <{{ $notificationTriggerTag }}
+                @if ($showNotificationLink)
+                    href="{{ route('notifications.index') }}"
+                @else
+                    type="button"
+                @endif
+                data-notification-popover-trigger
+                aria-controls="notification-popover-panel"
+                aria-expanded="false"
                 aria-label="{{ $notificationBadge === null ? '通知' : '通知 ('.$notificationBadge.' 件未読)' }}"
                 class="relative inline-flex h-9 w-9 items-center justify-center rounded-[12px] text-ink-700 bg-white/50 border border-subtle hover:bg-white hover:border-primary-200 hover:text-primary-700 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-500/40 transition-all"
             >
                 <x-icon name="bell" class="w-[18px] h-[18px]" />
-                @if ($notificationBadge > 0)
-                    <span class="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full bg-primary-600 text-white text-[10px] font-bold font-display tnum border-2 border-surface-canvas">
-                        {{ $notificationBadge > 99 ? '99+' : $notificationBadge }}
-                    </span>
-                @endif
-            </a>
+                <span
+                    data-notification-popover-badge
+                    @if ($notificationBadge <= 0) hidden @endif
+                    class="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 inline-flex items-center justify-center rounded-full bg-primary-600 text-white text-[10px] font-bold font-display tnum border-2 border-surface-canvas {{ $notificationBadge > 0 ? '' : 'hidden' }}"
+                >
+                    {{ $notificationBadge > 99 ? '99+' : ($notificationBadge ?? 0) }}
+                </span>
+            </{{ $notificationTriggerTag }}>
+            @include('notifications._partials.notification-popover')
         </div>
     @endif
 
