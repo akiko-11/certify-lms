@@ -13,6 +13,7 @@ use App\Models\User;
 use App\Services\StripeCheckoutClient;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Crypt;
+use PHPUnit\Framework\Attributes\Group;
 use Stripe\Checkout\Session;
 use Tests\Support\PurchaseConcurrencyWorker;
 use Tests\TestCase;
@@ -70,6 +71,8 @@ class CheckoutHttpTest extends TestCase
         $this->assertDatabaseCount('payments', 0);
     }
 
+    #[Group('external-api')]
+    #[Group('stripe')]
     public function test_resume_after_unknown_result_keeps_the_operation_and_reads_case_specific_results(): void
     {
         $student = $this->student();

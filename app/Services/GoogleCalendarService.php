@@ -26,7 +26,7 @@ use Psr\Log\NullLogger;
 use RuntimeException;
 use Throwable;
 
-final class GoogleCalendarService
+class GoogleCalendarService
 {
     private const SESSION_KEY = 'google_calendar.authorization';
 

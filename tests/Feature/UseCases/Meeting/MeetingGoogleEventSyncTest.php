@@ -12,6 +12,7 @@ use App\Models\GoogleCredential;
 use App\Models\Meeting;
 use App\Models\User;
 use App\Services\GoogleCalendarService;
+use App\Services\MeetingAvailabilityService;
 use App\Services\MeetingQuotaService;
 use App\UseCases\Meeting\CancelAction;
 use App\UseCases\Meeting\StoreAction;
@@ -19,7 +20,6 @@ use App\UseCases\MeetingQuota\ConsumeQuotaAction;
 use Carbon\Carbon;
 use Google\Client;
 use GuzzleHttp\Client as HttpClient;
-use GuzzleHttp\Handler\MockHandler;
 use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Middleware;
 use GuzzleHttp\Psr7\Response;
@@ -27,15 +27,19 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
 use Psr\Http\Message\RequestInterface;
+use Tests\Support\GoogleCalendarMockHandler;
 use Tests\TestCase;
 
+#[Group('external-api')]
+#[Group('google-calendar')]
 class MeetingGoogleEventSyncTest extends TestCase
 {
     use RefreshDatabase;
 
-    private MockHandler $http;
+    private GoogleCalendarMockHandler $http;
 
     private array $history = [];
 
@@ -43,7 +47,7 @@ class MeetingGoogleEventSyncTest extends TestCase
     {
         parent::setUp();
 
-        $this->http = new MockHandler;
+        $this->http = new GoogleCalendarMockHandler;
         $handler = HandlerStack::create($this->http);
         $handler->push(Middleware::history($this->history));
         $client = new Client;
@@ -221,6 +225,116 @@ class MeetingGoogleEventSyncTest extends TestCase
             $this->assertSame('DELETE', $request->getMethod());
             $this->assertStringEndsWith('/calendars/primary/events/existing-google-event', $request->getUri()->getPath());
         }
+    }
+
+    public function test_booking_dispatches_calendar_creation_once_with_the_reserved_meeting_after_commit(): void
+    {
+        [$enrollment, $coach, $slot] = $this->booking();
+        $this->connect($coach, 'original-account');
+        $transactionLevel = DB::transactionLevel();
+        $calendar = $this->mock(GoogleCalendarService::class);
+        $calendar->shouldReceive('busyPeriods')->once()->withArgs(
+            fn (User $user, string $account, Carbon $start, Carbon $end): bool => $user->is($coach)
+                && $account === 'original-account' && $start->equalTo($slot) && $end->equalTo($slot->copy()->addHour()),
+        )->andReturn(['account_id' => 'original-account', 'periods' => []]);
+        $createdMeetingId = null;
+        $calendar->shouldReceive('createMeetingEvent')->once()
+            ->with(\Mockery::type('string'), 'original-account')
+            ->andReturnUsing(function (string $meetingId) use ($transactionLevel, &$createdMeetingId): void {
+                $createdMeetingId = $meetingId;
+                $this->assertSame($transactionLevel, DB::transactionLevel());
+                $this->assertSame(MeetingStatus::Reserved, Meeting::findOrFail($meetingId)->status);
+            });
+
+        $meeting = app(StoreAction::class)($enrollment, $slot, '受講の相談');
+
+        $this->assertSame($meeting->id, $createdMeetingId);
+        $this->assertSame([], $this->history);
+    }
+
+    public function test_cancellation_dispatches_calendar_deletion_once_after_commit(): void
+    {
+        $meeting = Meeting::factory()->reserved()->create();
+        $transactionLevel = DB::transactionLevel();
+        $this->mock(GoogleCalendarService::class)->shouldReceive('deleteMeetingEvent')->once()
+            ->with($meeting->id)
+            ->andReturnUsing(function () use ($transactionLevel, $meeting): void {
+                $this->assertSame($transactionLevel, DB::transactionLevel());
+                $this->assertSame(MeetingStatus::Canceled, $meeting->fresh()->status);
+            });
+
+        app(CancelAction::class)($meeting, $meeting->student);
+
+        $this->assertSame([], $this->history);
+    }
+
+    public function test_free_busy_uses_the_token_refreshed_for_an_expired_credential(): void
+    {
+        [, $coach, $slot] = $this->booking();
+        $credential = $this->connect($coach, 'original-account');
+        $credential->update(['expires_at' => now()->subMinute()]);
+        $this->http->append(
+            new Response(200, ['Content-Type' => 'application/json'], '{"access_token":"updated-access","refresh_token":"updated-refresh","expires_in":3600}'),
+            new Response(200, ['Content-Type' => 'application/json'], json_encode([
+                'calendars' => ['primary' => ['busy' => [[
+                    'start' => $slot->toRfc3339String(),
+                    'end' => $slot->copy()->addHour()->toRfc3339String(),
+                ]]]],
+            ], JSON_THROW_ON_ERROR)),
+        );
+
+        $result = app(GoogleCalendarService::class)->busyPeriods($coach, 'original-account', $slot, $slot->copy()->addHour());
+
+        $this->assertCount(2, $this->history);
+        $this->assertRefreshRequest($this->history[0]['request']);
+        $freeBusy = $this->history[1]['request'];
+        $this->assertSame('POST', $freeBusy->getMethod());
+        $this->assertSame('/calendar/v3/freeBusy', $freeBusy->getUri()->getPath());
+        // History observes the request before the SDK appends its authorization middleware.
+        $this->assertSame('Bearer updated-access', $this->http->getLastRequest()->getHeaderLine('Authorization'));
+        $credential->refresh();
+        $this->assertSame('updated-access', $credential->access_token);
+        $this->assertSame('updated-refresh', $credential->refresh_token);
+        $this->assertTrue($credential->expires_at->isFuture());
+        $this->assertSame('original-account', $result['account_id']);
+        $this->assertCount(1, $result['periods']);
+        $this->assertTrue($result['periods'][0]['start']->equalTo($slot));
+        $this->assertTrue($result['periods'][0]['end']->equalTo($slot->copy()->addHour()));
+    }
+
+    #[TestWith([503, true])]
+    #[TestWith([400, false])]
+    public function test_failed_refresh_falls_back_to_lms_and_preserves_existing_booking(int $status, bool $preserved): void
+    {
+        [$enrollment, $coach, $slot] = $this->booking();
+        $credential = $this->connect($coach, 'original-account');
+        $credential->update(['expires_at' => now()->subMinute()]);
+        Meeting::factory()->reserved()->forCoach($coach)->create(['scheduled_at' => $slot]);
+        $this->http->append(new Response($status, ['Content-Type' => 'application/json'],
+            $preserved ? '{"error":"temporarily_unavailable"}' : '{"error":"invalid_grant"}'));
+
+        $slots = app(MeetingAvailabilityService::class)->slotsForCertification($enrollment->certification, $slot);
+
+        $this->assertSame(['09:00'], $slots->map(fn (array $item) => $item['slot_start']->format('H:i'))->all());
+        $this->assertCount(1, $this->history);
+        $this->assertRefreshRequest($this->history[0]['request']);
+        if ($preserved) {
+            $this->assertSame('test-access', $credential->fresh()->access_token);
+            $this->assertSame('test-refresh', $credential->fresh()->refresh_token);
+            $this->assertTrue($credential->fresh()->expires_at->isPast());
+        } else {
+            $this->assertModelMissing($credential);
+        }
+    }
+
+    private function assertRefreshRequest(RequestInterface $request): void
+    {
+        $this->assertSame('POST', $request->getMethod());
+        $this->assertSame('oauth2.googleapis.com', $request->getUri()->getHost());
+        $this->assertSame('/token', $request->getUri()->getPath());
+        parse_str((string) $request->getBody(), $body);
+        $this->assertSame('refresh_token', $body['grant_type']);
+        $this->assertSame('test-refresh', $body['refresh_token']);
     }
 
     private function booking(): array

@@ -27,12 +27,15 @@ use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\Group;
 use Symfony\Component\Process\InputStream;
 use Symfony\Component\Process\Process;
 use Tests\Support\ClearsNotificationFixtures;
 use Tests\Support\PurchaseConcurrencyWorker;
 use Tests\TestCase;
 
+#[Group('external-api')]
+#[Group('stripe')]
 class PurchaseConcurrencyTest extends TestCase
 {
     use ClearsNotificationFixtures, DatabaseMigrations {

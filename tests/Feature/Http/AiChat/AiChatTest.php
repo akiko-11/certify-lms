@@ -7,6 +7,7 @@ namespace Tests\Feature\Http\AiChat;
 use App\Enums\AiChatMessageRole;
 use App\Enums\AiChatMessageStatus;
 use App\Models\AiChatConversation;
+use App\Models\AiChatDailyUsage;
 use App\Models\AiChatMessage;
 use App\Models\Certification;
 use App\Models\Chapter;
@@ -19,6 +20,7 @@ use App\Services\AiChat\GeminiResult;
 use Illuminate\Foundation\Testing\DatabaseMigrations;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\Attributes\TestWith;
 use Tests\TestCase;
 
@@ -105,6 +107,8 @@ final class AiChatTest extends TestCase
             ->assertNotFound();
     }
 
+    #[Group('external-api')]
+    #[Group('gemini')]
     public function test_initial_question_and_successful_ajax_reply_use_same_send_path(): void
     {
         $this->actingAs(User::factory()->student()->inProgress()->create(['name' => '山田 太郎']));
@@ -130,6 +134,8 @@ final class AiChatTest extends TestCase
             ->assertJsonMissingPath('assistant_message.response_time_ms');
     }
 
+    #[Group('external-api')]
+    #[Group('gemini')]
     public function test_ai_failure_returns_saved_messages_and_keeps_history_edit_and_delete_available(): void
     {
         $conversation = AiChatConversation::factory()->create();
@@ -153,6 +159,73 @@ final class AiChatTest extends TestCase
         $this->assertSame('手動タイトル', $conversation->fresh()->title);
         $this->delete($showUrl)->assertRedirect(route('ai-chat.index'));
         $this->assertDatabaseHas('ai_chat_daily_usages', ['user_id' => $conversation->user_id, 'send_count' => 1]);
+    }
+
+    #[Group('external-api')]
+    #[Group('gemini')]
+    public function test_student_can_resend_the_same_question_after_a_temporary_gemini_error(): void
+    {
+        $this->freezeTime();
+        config(['ai-chat.daily_limit' => 3]);
+        $conversation = AiChatConversation::factory()->create();
+        $this->actingAs($conversation->user);
+        $sendUrl = route('ai-chat.conversations.messages.store', $conversation);
+        $showUrl = route('ai-chat.conversations.show', $conversation);
+        $question = '同じ質問';
+        $usage = fn (): int => (int) AiChatDailyUsage::query()->where('user_id', $conversation->user_id)
+            ->where('usage_date', now()->setTimezone('Asia/Tokyo')->toDateString())->value('send_count');
+
+        Http::fakeSequence('https://generativelanguage.googleapis.com/v1beta/models/hidden-test-model:generateContent')
+            ->push([], 503)
+            ->push([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [['text' => '再送後の回答']]],
+                ]],
+                'usageMetadata' => ['promptTokenCount' => 12, 'candidatesTokenCount' => 5],
+            ]);
+
+        $initialUsage = $usage();
+        $this->assertSame(0, $initialUsage);
+        $first = $this->postJson($sendUrl, ['content' => $question])
+            ->assertStatus(502)
+            ->assertJsonPath('user_message.content', $question)
+            ->assertJsonPath('assistant_message.status', 'error');
+        $firstQuestionId = $first->json('user_message.id');
+        $firstErrorId = $first->json('assistant_message.id');
+        $this->assertDatabaseHas('ai_chat_messages', ['id' => $firstQuestionId, 'content' => $question]);
+        $this->assertDatabaseHas('ai_chat_messages', ['id' => $firstErrorId, 'status' => 'error', 'upstream_status' => 503]);
+        $conversation->refresh();
+        $this->assertNull($conversation->pending_response_id);
+        $this->assertNull($conversation->processing_expires_at);
+        $this->assertSame($initialUsage + 1, $usage());
+        $this->getJson($showUrl)->assertOk()->assertJsonPath('can_send', true)->assertJsonCount(2, 'messages');
+        Http::assertSentCount(1);
+
+        $second = $this->postJson($sendUrl, ['content' => $question])
+            ->assertOk()
+            ->assertJsonPath('user_message.content', $question)
+            ->assertJsonPath('assistant_message.content', '再送後の回答')
+            ->assertJsonPath('assistant_message.status', 'completed');
+        $messages = $conversation->messages()->orderBy('position')->get();
+        $this->assertSame([
+            $firstQuestionId,
+            $firstErrorId,
+            $second->json('user_message.id'),
+            $second->json('assistant_message.id'),
+        ], $messages->modelKeys());
+        $this->assertSame([$question, '', $question, '再送後の回答'], $messages->pluck('content')->all());
+        $this->assertSame(AiChatMessageStatus::Error, $messages[1]->status);
+        $this->assertSame(503, $messages[1]->upstream_status);
+        $this->assertSame(AiChatMessageStatus::Completed, $messages[3]->status);
+        $this->assertSame(12, $messages[3]->input_tokens);
+        $this->assertSame(5, $messages[3]->output_tokens);
+        $conversation->refresh();
+        $this->assertNull($conversation->pending_response_id);
+        $this->assertNull($conversation->processing_expires_at);
+        $this->assertSame($initialUsage + 2, $usage());
+        $this->getJson($showUrl)->assertOk()->assertJsonPath('can_send', true)->assertJsonCount(4, 'messages');
+        Http::assertSentCount(2);
     }
 
     public function test_invalid_input_and_processing_conflict_use_expected_status_codes(): void
@@ -216,6 +289,8 @@ final class AiChatTest extends TestCase
         $this->assertDatabaseCount('ai_chat_daily_usages', 0);
     }
 
+    #[Group('external-api')]
+    #[Group('gemini')]
     public function test_first_widget_question_is_persisted_when_gemini_fails(): void
     {
         $this->fakeGemini(new GeminiResult(errorCode: 'timeout'));
