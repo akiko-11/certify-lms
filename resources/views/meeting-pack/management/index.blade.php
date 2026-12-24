@@ -143,7 +143,7 @@
                             </x-badge>
                         </x-table.cell>
                         <x-table.cell class="text-right">
-                            <span class="text-xs text-ink-500 font-mono tabular-nums">{{ $plan->payments_count ?? 0 }} 件</span>
+                            <span class="text-xs text-ink-500 font-mono tabular-nums">{{ $plan->completed_payments_count }} 件</span>
                         </x-table.cell>
                         <x-table.cell class="text-right">
                             <x-link-button href="{{ route('admin.meeting-packs.show', $plan) }}" variant="ghost" size="sm">

@@ -10,6 +10,8 @@ use App\Models\Meeting;
 use App\Models\QaReply;
 use App\Models\QaThread;
 use App\Models\User;
+use DOMDocument;
+use DOMXPath;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -20,13 +22,24 @@ final class NotificationHttpTest extends TestCase
 {
     use CreatesBusinessNotifications, RefreshDatabase;
 
-    public function test_guest_redirects_and_admin_is_forbidden_without_notification_navigation(): void
+    public function test_guest_redirects_and_admin_has_an_empty_popover_without_web_notification_access(): void
     {
         $this->get('/notifications')->assertRedirect(route('login'));
         $admin = User::factory()->admin()->create();
         $this->actingAs($admin)->get('/notifications')->assertForbidden();
         $this->post('/notifications/read-all')->assertForbidden();
-        $this->get('/dashboard')->assertOk()->assertDontSee('href="'.url('/notifications').'"', false);
+        $response = $this->get('/dashboard')->assertOk()->assertDontSee('href="'.url('/notifications').'"', false);
+        $document = new DOMDocument;
+        $this->assertTrue($document->loadHTML($response->getContent(), LIBXML_NOERROR | LIBXML_NOWARNING | LIBXML_NONET));
+        $xpath = new DOMXPath($document);
+        $bell = '//button[@data-notification-popover-trigger and @type="button" and not(@href) and @aria-controls="notification-popover-panel"]';
+        $panel = '//*[@id="notification-popover-panel" and @data-notification-popover-panel]';
+
+        $this->assertSame(1.0, $xpath->evaluate('count('.$bell.')'));
+        $this->assertSame(1.0, $xpath->evaluate('count('.$bell.'//*[@data-notification-popover-badge and @hidden and normalize-space(.)="0"])'));
+        $this->assertSame(1.0, $xpath->evaluate('count('.$panel.')'));
+        $this->assertSame(1.0, $xpath->evaluate('count('.$panel.'//button[@data-notification-popover-mark-all and @disabled])'));
+        $this->assertSame(0.0, $xpath->evaluate('count('.$panel.'//*[@data-notification-popover-footer-link])'));
     }
 
     public function test_owner_scope_status_codes_and_first_read_time(): void

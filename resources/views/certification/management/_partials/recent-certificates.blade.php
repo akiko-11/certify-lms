@@ -26,13 +26,10 @@
                     </div>
                     <div class="text-right shrink-0">
                         <div class="text-xs text-ink-500 font-mono tabular-nums">{{ $cert->issued_at?->format('Y-m-d') }}</div>
-                        @if (Route::has('certificates.download'))
-                            <a href="{{ route('certificates.download', $cert) }}" class="text-xs text-primary-700 font-semibold hover:underline">
-                                PDF をダウンロード
-                            </a>
-                        @else
-                            <span class="text-xs text-ink-500">PDF 準備中</span>
-                        @endif
+                        <x-certificate-download-link :certificate="$cert" :certification="$certification"
+                                                     class="text-xs text-primary-700 font-semibold hover:underline">
+                            PDF をダウンロード
+                        </x-certificate-download-link>
                     </div>
                 </li>
             @endforeach

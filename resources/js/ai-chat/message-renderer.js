@@ -26,16 +26,12 @@ function formatTime(isoString) {
     }
 }
 
-function getInitials(name) {
-    return (name || 'YOU').slice(0, 2);
-}
-
 /**
  * フル画面用のバブルを生成して messageList に追加する。
  *
  * @param {HTMLElement} container - メッセージ <ul>
- * @param {object} message - { id, role, content, status, model, response_time_ms, output_tokens, created_at }
- * @param {object} options - { viewerName }
+ * @param {object} message - { id, role, content, status, created_at }
+ * @param {object} options - { viewerInitials }
  */
 export function renderFullScreenMessage(container, message, options = {}) {
     const template = document.querySelector('[data-ai-chat-message-template]');
@@ -59,7 +55,7 @@ export function renderFullScreenMessage(container, message, options = {}) {
         node.classList.add('flex-row-reverse', 'ml-auto');
         node.style.maxWidth = '80%';
         avatar.classList.add('bg-success-600');
-        avatar.textContent = getInitials(options.viewerName);
+        avatar.textContent = options.viewerInitials ?? '';
         body.classList.add('flex', 'flex-col', 'items-end');
         author.remove();
         bubble.classList.add('bg-secondary-600', 'text-white', 'rounded-br-md', 'shadow');
@@ -75,7 +71,9 @@ export function renderFullScreenMessage(container, message, options = {}) {
         }
     }
 
-    if (!isMe && !isError) {
+    if (message.status === 'pending') {
+        contentEl.textContent = '応答を生成中…';
+    } else if (!isMe && !isError) {
         contentEl.innerHTML = renderMarkdown(message.content ?? '');
         contentEl.classList.add('prose', 'prose-sm', 'max-w-none');
     } else {
@@ -84,10 +82,6 @@ export function renderFullScreenMessage(container, message, options = {}) {
 
     const segments = [];
     segments.push(formatTime(message.created_at));
-    if (!isMe && message.status === 'completed') {
-        if (message.response_time_ms) segments.push(`${(message.response_time_ms / 1000).toFixed(1)} s`);
-        if (message.output_tokens) segments.push(`${message.output_tokens} tokens`);
-    }
     if (isError) segments.push('エラー');
     timeEl.textContent = segments.filter(Boolean).join(' · ');
 

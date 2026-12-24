@@ -1,4 +1,4 @@
-import { AiChatClient } from './chat-client.js';
+import { AiChatClient, describeSendError } from './chat-client.js';
 import { renderFullScreenMessage } from './message-renderer.js';
 
 /**
@@ -21,9 +21,8 @@ function initForm() {
 
     if (!list) return;
 
-    const viewerName = document.querySelector('meta[name="auth-user-name"]')?.content
-        ?? document.querySelector('.tb-user .nm')?.textContent?.trim()
-        ?? 'YOU';
+    const viewerInitials = form.dataset.viewerInitials;
+    const emptyNotice = scroller?.querySelector('[data-empty-messages]');
 
     function scrollToBottom() {
         if (scroller) scroller.scrollTop = scroller.scrollHeight;
@@ -81,80 +80,113 @@ function initForm() {
         }
     });
 
-    const client = new AiChatClient({
-        storeUrl: form.dataset.storeUrl,
-        // ユーザー発言は送信直後に楽観表示するため、サーバー応答時の重複描画はしない
-        onUserMessage: () => {},
-        onAssistantMessage: (msg) => {
-            clearTyping();
-            renderFullScreenMessage(list, msg, { viewerName });
-        },
-        onTitleUpdated: ({ title }) => {
-            if (! title) return;
-            if (titleEl) titleEl.textContent = title;
-            const parts = document.title.split(' | ');
-            document.title = parts.length > 1 ? `${title} | ${parts[parts.length - 1]}` : title;
-        },
-        onError: (err) => {
-            clearTyping();
-            renderFullScreenMessage(list, {
-                id: 'tmp-error-' + Date.now(),
-                role: 'assistant',
-                content: describeError(err),
-                status: 'error',
-                created_at: new Date().toISOString(),
-            }, { viewerName });
-            scrollToBottom();
-        },
-    });
+    const client = new AiChatClient(form.dataset.storeUrl);
+    const breadcrumbTitle = document.querySelector('[data-ai-chat-breadcrumb] [aria-current="page"]');
+
+    function updateTitle({ id, title, breadcrumb_title }) {
+        if (id !== form.dataset.conversationId || !title) return;
+        const historyTitle = document.querySelector(`[data-history-conversation-title="${CSS.escape(id)}"]`);
+        if (historyTitle) historyTitle.textContent = title;
+        if (titleEl) titleEl.textContent = title;
+        if (breadcrumbTitle && typeof breadcrumb_title === 'string') breadcrumbTitle.textContent = breadcrumb_title;
+        const parts = document.title.split(' | ');
+        document.title = parts.length > 1 ? `${title} | ${parts[parts.length - 1]}` : title;
+    }
+
+    async function restoreHistory() {
+        const conversationId = form.dataset.conversationId;
+        try {
+            const response = await fetch(form.dataset.historyUrl, {
+                headers: { Accept: 'application/json' },
+                credentials: 'same-origin',
+                cache: 'no-store',
+            });
+            if (!response.ok) return null;
+
+            const { messages } = await response.json();
+            if (!form.isConnected || form.dataset.conversationId !== conversationId || !Array.isArray(messages)) return null;
+            list.replaceChildren();
+            if (messages.length > 0) emptyNotice?.remove();
+            for (const message of messages) {
+                renderFullScreenMessage(list, message, { viewerInitials });
+            }
+            return messages.length === 0;
+        } catch {
+            return null;
+        }
+    }
+
+    async function showSendError({ status }) {
+        // These responses reject the question before it is stored. A lost response or a
+        // late result (409) can follow a committed send, so read the canonical history once.
+        const rejected = [401, 403, 404, 419, 422, 429].includes(status);
+        const historyIsEmpty = rejected ? null : await restoreHistory();
+        if (emptyNotice?.isConnected && (rejected || historyIsEmpty === true)) {
+            emptyNotice.hidden = false;
+        }
+        if (!form.isConnected) return;
+        renderFullScreenMessage(list, {
+            id: 'tmp-error-' + Date.now(),
+            role: 'assistant',
+            content: !rejected && historyIsEmpty !== null
+                ? '履歴を更新しました。送信した質問の状態をご確認ください。'
+                : describeSendError(status),
+            status: 'error',
+            created_at: new Date().toISOString(),
+        }, { viewerInitials });
+    }
 
     form.addEventListener('submit', async (e) => {
         e.preventDefault();
         const content = textarea.value.trim();
-        if (!content) return;
+        if (!content || submit.disabled) return;
 
+        const hadPending = list.querySelector('[data-message-status="pending"]') !== null;
+        if (emptyNotice) emptyNotice.hidden = true;
         submit.disabled = true;
-        textarea.value = '';
-        textarea.style.height = '';
-        autoResize();
-
-        // 送信直後に自分の発言を楽観表示 + AI「考え中」インジケータを出す(応答待ちの無反応を防ぐ)
-        renderFullScreenMessage(list, {
-            id: 'tmp-user-' + Date.now(),
-            role: 'user',
-            content,
-            status: 'completed',
-            created_at: new Date().toISOString(),
-        }, { viewerName });
+        textarea.disabled = true;
         currentTyping = appendTyping();
         scrollToBottom();
 
         try {
-            await client.sendSync(content);
+            const { status, data } = await client.sendSync(content);
+            clearTyping();
+            if (!form.isConnected) return;
+            if (!data) {
+                await showSendError({ status });
+                return;
+            }
+
+            emptyNotice?.remove();
+            textarea.value = '';
+            const restored = hadPending ? await restoreHistory() : null;
+            if (!form.isConnected) return;
+            if (restored === null) {
+                renderFullScreenMessage(list, data.user_message, { viewerInitials });
+                renderFullScreenMessage(list, data.assistant_message, { viewerInitials });
+                if (hadPending) {
+                    renderFullScreenMessage(list, {
+                        id: 'tmp-history-' + Date.now(),
+                        role: 'assistant',
+                        status: 'error',
+                        content: '以前の応答を確認できませんでした。ページを再読み込みしてください。',
+                    }, { viewerInitials });
+                }
+            }
+            updateTitle(data.conversation);
+        } catch {
+            clearTyping();
+            if (form.isConnected) await showSendError({});
         } finally {
             submit.disabled = false;
-            clearTyping();
+            textarea.disabled = false;
+            autoResize();
+            if (form.isConnected) textarea.focus();
             scrollToBottom();
         }
     });
 
     scrollToBottom();
-}
-
-function describeError(err) {
-    if (err.type === 'rate-limit') return '本日の利用上限に達しました。明日 0:00 以降に再度ご利用ください。';
-    if (err.type === 'validation') return '入力内容を確認してください (1-2000 文字)。';
-    if (err.type === 'llm') {
-        const upstream = err.upstreamStatus;
-        if (upstream === 429) {
-            return 'Gemini API のリクエスト制限に達しました。1 分ほど待って再試行してください。';
-        }
-        if (upstream === 500 || upstream === 502 || upstream === 503 || upstream === 504) {
-            return 'Gemini API が一時的に応答していません。少し待って再試行してください。';
-        }
-        return 'AI が応答できませんでした。しばらく時間をおいて再試行してください。';
-    }
-    return '送信に失敗しました。時間をおいて再度お試しください。';
 }
 
 /**

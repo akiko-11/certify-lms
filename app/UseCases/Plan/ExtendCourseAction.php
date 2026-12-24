@@ -44,7 +44,8 @@ final class ExtendCourseAction
         ?string $reason = null,
     ): User {
         return DB::transaction(function () use ($user, $plan, $admin, $reason) {
-            if ($user->status !== UserStatus::InProgress) {
+            $user = User::withTrashed()->lockForUpdate()->findOrFail($user->id);
+            if ($user->trashed() || $user->status !== UserStatus::InProgress) {
                 throw new UserNotInProgressException;
             }
 

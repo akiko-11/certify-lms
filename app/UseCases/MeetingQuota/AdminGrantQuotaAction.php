@@ -37,13 +37,17 @@ final class AdminGrantQuotaAction
             throw new InvalidArgumentException('付与する面談回数は正の整数で指定してください。');
         }
 
-        return DB::transaction(fn () => MeetingQuotaTransaction::create([
-            'user_id' => $target->id,
-            'type' => MeetingQuotaTransactionType::AdminGrant,
-            'amount' => $amount,
-            'granted_by_user_id' => $admin->id,
-            'note' => $reason,
-            'occurred_at' => now(),
-        ]));
+        return DB::transaction(function () use ($target, $amount, $admin, $reason): MeetingQuotaTransaction {
+            User::query()->lockForUpdate()->findOrFail($target->id);
+
+            return MeetingQuotaTransaction::create([
+                'user_id' => $target->id,
+                'type' => MeetingQuotaTransactionType::AdminGrant,
+                'amount' => $amount,
+                'granted_by_user_id' => $admin->id,
+                'note' => $reason,
+                'occurred_at' => now(),
+            ]);
+        });
     }
 }

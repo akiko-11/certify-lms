@@ -14,6 +14,7 @@ use App\Models\Enrollment;
 use App\Models\Meeting;
 use App\Models\User;
 use App\Services\CoachMeetingLoadService;
+use App\Services\GoogleCalendarService;
 use App\Services\MeetingAvailabilityService;
 use App\Services\MeetingQuotaService;
 use App\Services\NotificationDispatchService;
@@ -32,6 +33,7 @@ final class StoreAction
         private readonly MeetingQuotaService $quota,
         private readonly ConsumeQuotaAction $consumeQuota,
         private readonly NotificationDispatchService $notifications,
+        private readonly GoogleCalendarService $googleCalendar,
     ) {}
 
     public function __invoke(Enrollment $enrollment, Carbon $scheduledAt, string $topic): Meeting
@@ -39,14 +41,17 @@ final class StoreAction
         $student = $enrollment->user;
         $certification = $enrollment->certification;
         $maxAttempts = 1;
+        $googleBusy = [];
+        DB::transaction(fn () => $this->ensureCanReserve($student, $scheduledAt));
 
         for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
             $insertConflict = null;
+            $googleBusy = $this->loadGoogleAvailability($certification, $scheduledAt, $googleBusy);
             try {
                 return DB::transaction(function () use (
-                    $enrollment, $student, $certification, $scheduledAt, $topic, $attempt, &$maxAttempts, &$insertConflict,
+                    $enrollment, $student, $certification, $scheduledAt, $topic, $attempt, $googleBusy, &$maxAttempts, &$insertConflict,
                 ): Meeting {
-                    [$available, $eligibleCount] = $this->candidates($student, $certification, $scheduledAt);
+                    [$available, $eligibleCount] = $this->candidates($student, $certification, $scheduledAt, $googleBusy);
                     if ($attempt === 1) {
                         $maxAttempts = $eligibleCount + 1;
                     }
@@ -89,6 +94,11 @@ final class StoreAction
                     );
                     $this->ensureFutureSlot($scheduledAt);
 
+                    $accountId = $googleBusy[$coach->id]['account_id'];
+                    if ($accountId !== null) {
+                        DB::afterCommit(fn () => $this->googleCalendar->createMeetingEvent($meeting->id, $accountId));
+                    }
+
                     return $meeting;
                 });
             } catch (UniqueConstraintViolationException $exception) {
@@ -99,33 +109,67 @@ final class StoreAction
             }
         }
 
-        return DB::transaction(function () use ($student, $certification, $scheduledAt): never {
-            $this->candidates($student, $certification, $scheduledAt);
+        $googleBusy = $this->loadGoogleAvailability($certification, $scheduledAt, $googleBusy);
+
+        return DB::transaction(function () use ($student, $certification, $scheduledAt, $googleBusy): never {
+            $this->candidates($student, $certification, $scheduledAt, $googleBusy);
 
             throw new ServiceUnavailableHttpException(null, '面談予約が混み合っています。時間をおいて再度お試しください。');
         });
     }
 
-    /** @return array{Collection<int, User>, int} */
-    private function candidates(User $student, Certification $certification, Carbon $scheduledAt): array
+    /**
+     * @param array<string, array{account_id: string|null, periods: list<array{start: Carbon, end: Carbon}>}> $previous
+     *
+     * @return array<string, array{account_id: string|null, periods: list<array{start: Carbon, end: Carbon}>}>
+     */
+    private function loadGoogleAvailability(Certification $certification, Carbon $scheduledAt, array $previous): array
     {
         $this->ensureFutureSlot($scheduledAt);
+        $eligible = $this->availability->validateSlot($certification, $scheduledAt);
+        $end = $scheduledAt->copy()->addHour();
+        $busy = $this->availability->googleBusyByCoach($eligible, $scheduledAt, $end, $previous);
 
-        $remaining = $this->quota->remaining($student);
-        $this->ensureFutureSlot($scheduledAt);
-        if ($remaining < 1) {
-            throw new InsufficientMeetingQuotaException;
-        }
+        // Recheck links once after the network calls. Reuse results whose account did not change.
+        return $this->availability->googleBusyByCoach($eligible, $scheduledAt, $end, $busy);
+    }
+
+    /**
+     * @param array<string, array{account_id: string|null, periods: list<array{start: Carbon, end: Carbon}>}> $googleBusy
+     *
+     * @return array{Collection<int, User>, int}
+     */
+    private function candidates(User $student, Certification $certification, Carbon $scheduledAt, array $googleBusy): array
+    {
+        $this->ensureCanReserve($student, $scheduledAt);
 
         $eligible = $this->availability->validateSlot($certification, $scheduledAt);
         $this->ensureFutureSlot($scheduledAt);
         $available = $this->availability->availableCoaches($eligible, $scheduledAt);
+        $accounts = $this->availability->googleAccountIds($available);
+        $available = $available
+            ->filter(fn (User $coach) => isset($googleBusy[$coach->id])
+                && $googleBusy[$coach->id]['account_id'] === ($accounts[$coach->id] ?? null)
+                && ! $this->availability->overlapsGoogleBusy($scheduledAt, $googleBusy[$coach->id]['periods']))
+            ->values();
         $this->ensureFutureSlot($scheduledAt);
         if ($available->isEmpty()) {
             throw new MeetingNoAvailableCoachException;
         }
 
         return [$available, $eligible->count()];
+    }
+
+    private function ensureCanReserve(User $student, Carbon $scheduledAt): void
+    {
+        $this->ensureFutureSlot($scheduledAt);
+
+        $lockedStudent = User::query()->lockForUpdate()->findOrFail($student->id);
+        $remaining = $this->quota->remainingForUpdate($lockedStudent);
+        $this->ensureFutureSlot($scheduledAt);
+        if ($remaining < 1) {
+            throw new InsufficientMeetingQuotaException;
+        }
     }
 
     private function ensureFutureSlot(Carbon $scheduledAt): void

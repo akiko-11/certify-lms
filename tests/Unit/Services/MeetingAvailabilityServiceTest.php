@@ -9,10 +9,21 @@ use App\Models\Certification;
 use App\Models\CoachAvailability;
 use App\Models\Meeting;
 use App\Models\User;
+use App\Services\GoogleCalendarService;
 use App\Services\MeetingAvailabilityService;
 use Carbon\Carbon;
+use Google\Client;
+use GuzzleHttp\Client as HttpClient;
+use GuzzleHttp\HandlerStack;
+use GuzzleHttp\Middleware;
+use GuzzleHttp\Psr7\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\TestWith;
+use RuntimeException;
+use Tests\Support\GoogleCalendarMockHandler;
 use Tests\TestCase;
 
 class MeetingAvailabilityServiceTest extends TestCase
@@ -29,20 +40,19 @@ class MeetingAvailabilityServiceTest extends TestCase
         ]);
     }
 
-    public function test_returns_60min_slots_for_active_availability(): void
+    public function test_returns_only_full_hours_within_an_active_availability(): void
     {
         $certification = Certification::factory()->published()->create();
         $coach = User::factory()->coach()->create();
         $this->attachCoach($certification, $coach);
 
         $date = Carbon::parse('2026-06-01'); // Monday (dayOfWeek=1)
-        CoachAvailability::factory()->forCoach($coach)->onDay(1)->timeRange('09:00:00', '12:00:00')->create();
+        CoachAvailability::factory()->forCoach($coach)->onDay(1)->timeRange('10:30:00', '13:30:00')->create();
 
         $slots = app(MeetingAvailabilityService::class)->slotsForCertification($certification, $date);
 
-        // 09-10 / 10-11 / 11-12 の 3 枠
-        $this->assertCount(3, $slots);
-        $this->assertSame('2026-06-01T09:00:00+09:00', $slots->first()['slot_start']->toIso8601String());
+        $this->assertSame(['11:00', '12:00'], $slots->map(fn (array $slot) => $slot['slot_start']->format('H:i'))->all());
+        $this->assertSame('2026-06-01T13:00:00+09:00', $slots->last()['slot_end']->toIso8601String());
         $this->assertSame(1, $slots->first()['available_coach_count']);
     }
 
@@ -80,7 +90,7 @@ class MeetingAvailabilityServiceTest extends TestCase
         $this->assertCount(0, $slots);
     }
 
-    public function test_unions_multiple_coaches_into_available_count(): void
+    public function test_counts_each_coach_once_per_slot_even_with_overlapping_hours(): void
     {
         $certification = Certification::factory()->published()->create();
         $coachA = User::factory()->coach()->create();
@@ -90,6 +100,7 @@ class MeetingAvailabilityServiceTest extends TestCase
 
         $date = Carbon::parse('2026-06-01');
         CoachAvailability::factory()->forCoach($coachA)->onDay(1)->timeRange('09:00:00', '10:00:00')->create();
+        CoachAvailability::factory()->forCoach($coachA)->onDay(1)->timeRange('08:30:00', '10:00:00')->create();
         CoachAvailability::factory()->forCoach($coachB)->onDay(1)->timeRange('09:00:00', '10:00:00')->create();
 
         $slots = app(MeetingAvailabilityService::class)->slotsForCertification($certification, $date);
@@ -141,12 +152,15 @@ class MeetingAvailabilityServiceTest extends TestCase
         $scheduledAt = Carbon::parse('2026-06-01 10:00:00');
         $service = app(MeetingAvailabilityService::class);
         $candidates = $service->validateSlot($certification, $scheduledAt);
-        $this->assertSame([$eligible->id], $candidates->modelKeys());
-        $this->assertSame([$eligible->id], $service->availableCoaches($candidates, $scheduledAt)->modelKeys());
+        $this->assertEqualsCanonicalizing([$eligible->id, $offset->id], $candidates->modelKeys());
+        $this->assertEqualsCanonicalizing([$eligible->id, $offset->id], $service->availableCoaches($candidates, $scheduledAt)->modelKeys());
 
         Meeting::factory()->completed()->forCoach($eligible)->create(['scheduled_at' => $scheduledAt]);
-        $this->assertSame([$eligible->id], $service->validateSlot($certification, $scheduledAt)->modelKeys());
-        $this->assertTrue($service->availableCoaches($candidates, $scheduledAt)->isEmpty());
+        $this->assertEqualsCanonicalizing([$eligible->id, $offset->id], $service->validateSlot($certification, $scheduledAt)->modelKeys());
+        $this->assertSame([$offset->id], $service->availableCoaches($candidates, $scheduledAt)->modelKeys());
+
+        $this->expectException(MeetingOutOfAvailabilityException::class);
+        $service->validateSlot($certification, $scheduledAt->copy()->addMinutes(30));
     }
 
     public function test_bookings_outside_the_requested_minute_do_not_block_the_coach(): void
@@ -166,5 +180,92 @@ class MeetingAvailabilityServiceTest extends TestCase
         $this->assertSame([$coach->id], $service->availableCoaches($service->validateSlot($certification, $slot), $slot)->modelKeys());
         $this->assertSame(1, $service->slotsForCertification($certification, $slot)
             ->firstWhere('slot_start', $slot)['available_coach_count']);
+    }
+
+    #[Group('external-api')]
+    #[Group('google-calendar')]
+    public function test_slots_exclude_both_google_busy_periods_and_lms_bookings(): void
+    {
+        $certification = Certification::factory()->published()->create();
+        $coach = User::factory()->coach()->create();
+        $this->attachCoach($certification, $coach);
+        CoachAvailability::factory()->forCoach($coach)->monday()->timeRange('09:00:00', '12:00:00')->create();
+        $coach->googleCredential()->create([
+            'google_account_id' => 'fixture-calendar',
+            'access_token' => 'fixture-access',
+            'refresh_token' => 'fixture-refresh',
+            'expires_at' => now()->addHour(),
+            'connected_at' => now(),
+        ]);
+        $day = Carbon::parse('2026-06-01');
+        Meeting::factory()->reserved()->forCoach($coach)->create(['scheduled_at' => $day->copy()->setTime(10, 0)]);
+        $this->mock(GoogleCalendarService::class)->shouldReceive('busyPeriods')->once()->withArgs(
+            fn (User $user, string $account, Carbon $start, Carbon $end): bool => $user->is($coach)
+                && $account === 'fixture-calendar' && $start->equalTo($day) && $end->equalTo($day->copy()->addDay()),
+        )->andReturn(['account_id' => 'fixture-calendar', 'periods' => [
+            ['start' => $day->copy()->setTime(9, 0), 'end' => $day->copy()->setTime(10, 0)],
+        ]]);
+
+        $slots = app(MeetingAvailabilityService::class)->slotsForCertification($certification, $day);
+
+        $this->assertSame(['11:00'], $slots->map(fn (array $slot) => $slot['slot_start']->format('H:i'))->all());
+        $this->assertSame([1], $slots->pluck('available_coach_count')->all());
+    }
+
+    #[TestWith([200, ['09:00', '11:00', '12:00'], [2, 2, 2]])]
+    #[TestWith([503, ['09:00', '10:00', '11:00', '12:00'], [2, 1, 2, 2]])]
+    #[Group('external-api')]
+    #[Group('google-calendar')]
+    public function test_display_batches_free_busy_and_falls_back_to_lms_on_failure(
+        int $status,
+        array $expectedTimes,
+        array $expectedCounts,
+    ): void {
+        $certification = Certification::factory()->published()->create();
+        $linked = User::factory()->coach()->create();
+        $unlinked = User::factory()->coach()->create();
+        foreach ([$linked, $unlinked] as $coach) {
+            $this->attachCoach($certification, $coach);
+            CoachAvailability::factory()->forCoach($coach)->onDay(1)->timeRange('09:00:00', '13:00:00')->create();
+        }
+        $linked->googleCredential()->create([
+            'google_account_id' => 'test-account',
+            'access_token' => 'test-access',
+            'refresh_token' => 'test-refresh',
+            'expires_at' => now()->addHour(),
+            'connected_at' => now(),
+        ]);
+        $date = Carbon::parse('2026-06-01');
+        Meeting::factory()->reserved()->forCoach($unlinked)->create(['scheduled_at' => $date->copy()->setTime(10, 0)]);
+        $response = new Response($status, ['Content-Type' => 'application/json'], json_encode([
+            'calendars' => ['primary' => ['busy' => [
+                ['start' => '2026-06-01T01:00:00Z', 'end' => '2026-06-01T02:00:00Z'],
+            ]]],
+        ], JSON_THROW_ON_ERROR));
+        $history = [];
+        $handler = HandlerStack::create(new GoogleCalendarMockHandler([$response]));
+        $handler->push(Middleware::history($history));
+        $client = new Client;
+        $client->setHttpClient(new HttpClient(['handler' => $handler]));
+        $this->app->instance(Client::class, $client);
+        config(['services.google_calendar' => [
+            'client_id' => 'test-client',
+            'client_secret' => 'test-secret',
+            'redirect_uri' => 'http://localhost/settings/google-calendar/callback',
+        ]]);
+
+        if ($status === 503) {
+            Log::shouldReceive('warning')->once()->andThrow(new RuntimeException('Log transport unavailable.'));
+        }
+
+        $slots = app(MeetingAvailabilityService::class)->slotsForCertification($certification, $date);
+
+        $this->assertSame($expectedTimes, $slots->map(fn (array $slot) => $slot['slot_start']->format('H:i'))->all());
+        $this->assertSame($expectedCounts, $slots->pluck('available_coach_count')->all());
+        $this->assertCount(1, $history);
+        $request = json_decode((string) $history[0]['request']->getBody(), true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame([['id' => 'primary']], $request['items']);
+        $this->assertTrue(Carbon::parse($request['timeMin'])->equalTo($date));
+        $this->assertTrue(Carbon::parse($request['timeMax'])->equalTo($date->copy()->addDay()));
     }
 }

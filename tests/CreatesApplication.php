@@ -6,6 +6,7 @@ namespace Tests;
 
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Foundation\Application;
+use Tests\Support\ExternalApiGuard;
 use Tests\Support\TestEnvironment;
 
 trait CreatesApplication
@@ -20,6 +21,8 @@ trait CreatesApplication
         TestEnvironment::configure($app, $lockDatabase);
 
         $app->make(Kernel::class)->bootstrap();
+
+        ExternalApiGuard::install($app);
 
         return $app;
     }

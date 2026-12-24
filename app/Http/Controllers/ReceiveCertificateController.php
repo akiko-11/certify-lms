@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Exceptions\Certification\CertificatePdfException;
 use App\Models\Enrollment;
 use App\UseCases\Enrollment\ReceiveCertificateAction;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
+use Illuminate\Http\Request;
 
 /**
  * 受講生による「修了証を受け取る」自己発火 Controller。
@@ -17,11 +20,21 @@ use Illuminate\Http\RedirectResponse;
  */
 class ReceiveCertificateController extends Controller
 {
-    public function store(Enrollment $enrollment, ReceiveCertificateAction $action): RedirectResponse
+    public function store(Request $request, Enrollment $enrollment, ReceiveCertificateAction $action): RedirectResponse|JsonResponse
     {
         $this->authorize('receiveCertificate', $enrollment);
 
-        $action($enrollment);
+        try {
+            $action($enrollment);
+        } catch (CertificatePdfException $exception) {
+            rescue(fn () => report($exception), report: false);
+
+            if ($request->expectsJson()) {
+                return response()->json(['message' => $exception->getMessage()], 500);
+            }
+
+            return redirect()->back()->with('error', $exception->getMessage());
+        }
 
         return redirect()
             ->route('enrollments.show', $enrollment)

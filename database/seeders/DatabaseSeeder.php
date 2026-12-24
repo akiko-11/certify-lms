@@ -41,6 +41,11 @@ class DatabaseSeeder extends Seeder
             AnnouncementSeeder::class,
             CertificateSeeder::class,
         ]);
+
+        if (app()->isLocal()) {
+            $this->callWith(MeetingQuotaPurchaseSeeder::class, ['seededUserIds' => $seededUserIds]);
+            $this->call(AiChatSeeder::class);
+        }
     }
 
     /** @return list<string> */

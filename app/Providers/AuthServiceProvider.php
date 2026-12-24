@@ -6,6 +6,8 @@ namespace App\Providers;
 
 use App\Enums\UserStatus;
 use App\Http\Middleware\TrimStrings;
+use App\Models\AiChatConversation;
+use App\Models\Certificate;
 use App\Models\Certification;
 use App\Models\CertificationCategory;
 use App\Models\Chapter;
@@ -23,6 +25,7 @@ use App\Models\MockExam;
 use App\Models\MockExamQuestion;
 use App\Models\MockExamSession;
 use App\Models\Part;
+use App\Models\Payment;
 use App\Models\Plan;
 use App\Models\QaReply;
 use App\Models\QaThread;
@@ -34,6 +37,8 @@ use App\Models\SectionQuestion;
 use App\Models\SectionQuestionAnswer;
 use App\Models\SectionQuestionAttempt;
 use App\Models\User;
+use App\Policies\AiChatConversationPolicy;
+use App\Policies\CertificatePolicy;
 use App\Policies\CertificationCategoryPolicy;
 use App\Policies\CertificationPolicy;
 use App\Policies\ChapterPolicy;
@@ -54,6 +59,7 @@ use App\Policies\MockExamQuestionPolicy;
 use App\Policies\MockExamSessionPolicy;
 use App\Policies\PartPolicy;
 use App\Policies\PartViewPolicy;
+use App\Policies\PaymentPolicy;
 use App\Policies\PlanPolicy;
 use App\Policies\QaReplyPolicy;
 use App\Policies\QaThreadPolicy;
@@ -80,8 +86,10 @@ class AuthServiceProvider extends ServiceProvider
      * @var array<class-string, class-string>
      */
     protected $policies = [
+        AiChatConversation::class => AiChatConversationPolicy::class,
         Invitation::class => InvitationPolicy::class,
         User::class => UserPolicy::class,
+        Certificate::class => CertificatePolicy::class,
         Certification::class => CertificationPolicy::class,
         CertificationCategory::class => CertificationCategoryPolicy::class,
         Part::class => PartPolicy::class,
@@ -108,6 +116,7 @@ class AuthServiceProvider extends ServiceProvider
         QaReply::class => QaReplyPolicy::class,
         MeetingPack::class => MeetingPackPolicy::class,
         Plan::class => PlanPolicy::class,
+        Payment::class => PaymentPolicy::class,
     ];
 
     /**

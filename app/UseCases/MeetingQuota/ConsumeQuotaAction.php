@@ -36,9 +36,9 @@ final class ConsumeQuotaAction
         return DB::transaction(function () use ($user, $meetingId) {
             // 同一受講生の同時消費を直列化: User 行に排他ロックを掛けることで、
             // 残数集計の SELECT → INSERT の間に他リクエストが INSERT を完了させる TOCTOU を防ぐ
-            User::query()->whereKey($user->id)->lockForUpdate()->first();
+            $lockedUser = User::query()->lockForUpdate()->findOrFail($user->id);
 
-            if ($this->service->remaining($user) < 1) {
+            if ($this->service->remainingForUpdate($lockedUser) < 1) {
                 throw new InsufficientMeetingQuotaException;
             }
 

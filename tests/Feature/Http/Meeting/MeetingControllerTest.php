@@ -437,7 +437,7 @@ class MeetingControllerTest extends TestCase
             }
         });
         $read = $quotaShort
-            ? 'select sum(`amount`) as aggregate from `meeting_quota_transactions` '
+            ? 'select `amount` from `meeting_quota_transactions` '
             : 'select `coach_id` from `meetings` ';
         $clockAdvanced = false;
         DB::listen(function (QueryExecuted $query) use ($read, $slot, &$clockAdvanced): void {
@@ -488,7 +488,7 @@ class MeetingControllerTest extends TestCase
                     'occurred_at' => now(),
                 ]);
             }
-            if ($inserted && ! $quotaReadAfterInsert && str_starts_with($query->sql, 'select sum(`amount`) as aggregate from `meeting_quota_transactions` ')) {
+            if ($inserted && ! $quotaReadAfterInsert && str_starts_with($query->sql, 'select `amount` from `meeting_quota_transactions` ')) {
                 $quotaReadAfterInsert = true;
                 if ($expires) {
                     $this->travelTo($slot->copy()->addSecond());
