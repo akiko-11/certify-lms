@@ -6,12 +6,14 @@ namespace Tests\Feature\Queue;
 
 use App\Enums\UserStatus;
 use App\Models\Announcement;
+use App\Models\Certification;
 use App\Models\User;
 use App\UseCases\Announcement\StoreAction;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Str;
+use PHPUnit\Framework\Attributes\TestWith;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -88,6 +90,45 @@ final class QueuedAnnouncementTest extends TestCase
         $this->assertNotNull($announcement->fresh()->dispatched_at);
         $this->assertNotNull($announcement->fresh()->fanout_completed_at);
         $this->assertDatabaseCount('jobs', 0);
+    }
+
+    #[TestWith(['certification', false])]
+    #[TestWith(['certification', true])]
+    #[TestWith(['user', false])]
+    #[TestWith(['user', true])]
+    public function test_confirmation_snapshots_current_names_and_preserves_missing_or_confirmed_names(
+        string $targetType,
+        bool $deleteTarget,
+    ): void {
+        $admin = User::factory()->admin()->create(['name' => '受付時の配信者']);
+        $target = $targetType === 'certification'
+            ? Certification::factory()->published()->create(['name' => '受付時の対象'])
+            : User::factory()->student()->inProgress()->create(['name' => '受付時の対象']);
+        $targetKey = $targetType === 'certification' ? 'target_certification' : 'target_user';
+        $announcement = self::accept($admin, [
+            'target_type' => $targetType,
+            $targetKey.'_id' => $target->id,
+        ]);
+
+        $admin->update(['name' => '配信時の配信者']);
+        $target->update(['name' => '配信時の対象']);
+        if ($deleteTarget) {
+            $target->delete();
+        }
+
+        $this->assertSame([], QueuedNotificationDeliveryTest::drain('announcement-fanout'));
+        $confirmed = $announcement->refresh();
+        $this->assertNotNull($confirmed->dispatched_at);
+        $this->assertSame('配信時の配信者', $confirmed->created_by_name);
+        $this->assertSame($deleteTarget ? '受付時の対象' : '配信時の対象', $confirmed->{$targetKey.'_name'});
+        $this->assertSame(! $deleteTarget && $targetType === 'user' ? 1 : 0, $confirmed->dispatched_count);
+
+        $admin->update(['name' => '配信後の配信者']);
+        if (! $deleteTarget) {
+            $target->update(['name' => '配信後の対象']);
+        }
+        $reconfirmed = app(StoreAction::class)->confirm($confirmed->id);
+        $this->assertSame($confirmed->getAttributes(), $reconfirmed->getAttributes());
     }
 
     public static function accept(User $admin, array $overrides = []): Announcement

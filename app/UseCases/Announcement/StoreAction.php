@@ -9,6 +9,7 @@ use App\Enums\NotificationType;
 use App\Enums\UserRole;
 use App\Enums\UserStatus;
 use App\Models\Announcement;
+use App\Models\Certification;
 use App\Models\User;
 use App\Services\AnnouncementRecipients;
 use App\Services\NotificationDispatchService;
@@ -116,6 +117,9 @@ final class StoreAction
             }
 
             $announcement->update([
+                'created_by_name' => User::find($announcement->created_by_user_id)?->name ?? $announcement->created_by_name,
+                'target_certification_name' => Certification::find($announcement->target_certification_id)?->name ?? $announcement->target_certification_name,
+                'target_user_name' => User::find($announcement->target_user_id)?->name ?? $announcement->target_user_name,
                 'dispatched_count' => $students->count(),
                 'dispatched_at' => now(),
                 'dispatch_failed_at' => null,

@@ -10,6 +10,7 @@ use App\Models\QaThread;
 use App\Models\User;
 use App\Services\NotificationDispatchService;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 
 final class StoreAction
 {
@@ -22,6 +23,9 @@ final class StoreAction
         array $validated
     ): QaReply {
         return DB::transaction(function () use ($thread, $user, $validated): QaReply {
+            $thread = QaThread::query()->lockForUpdate()->findOrFail($thread->id);
+            Gate::forUser($user)->authorize('create', [QaReply::class, $thread]);
+
             $reply = new QaReply;
             $reply->qa_thread_id = $thread->id;
             $reply->user_id = $user->id;

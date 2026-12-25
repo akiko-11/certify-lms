@@ -9,6 +9,7 @@ use App\Models\QaReply;
 use App\Models\QaThread;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class DestroyTest extends TestCase
@@ -67,6 +68,47 @@ class DestroyTest extends TestCase
         $this->assertDatabaseHas('qa_replies', [
             'id' => $reply->id,
         ]);
+    }
+
+    public function test_author_cannot_delete_when_a_reply_arrives_before_locking_the_thread(): void
+    {
+        $author = User::factory()->student()->create();
+        $thread = QaThread::factory()->for($author, 'user')->create();
+        $answerer = User::factory()->student()->create();
+        $reply = null;
+
+        DB::connection()->beforeExecuting(static function (string $query) use ($thread, $answerer, &$reply): void {
+            if ($reply === null && str_contains($query, 'from `qa_threads`') && str_ends_with($query, 'for update')) {
+                $reply = QaReply::factory()->for($thread, 'thread')->for($answerer, 'user')->create();
+            }
+        });
+
+        $this->actingAs($author)->delete(route('qa-board.destroy', $thread))
+            ->assertConflict()
+            ->assertSessionHas('error', '回答が付いているスレッドは削除できません。');
+        $this->assertModelExists($thread);
+        $this->assertNotNull($reply);
+        $this->assertModelExists($reply);
+    }
+
+    public function test_answering_a_thread_removed_before_its_lock_returns_not_found(): void
+    {
+        $thread = QaThread::factory()->create();
+        $answerer = User::factory()->student()->create();
+        $removedBeforeLock = false;
+
+        DB::connection()->beforeExecuting(static function (string $query) use ($thread, &$removedBeforeLock): void {
+            if (! $removedBeforeLock && str_contains($query, 'from `qa_threads`') && str_ends_with($query, 'for update')) {
+                $removedBeforeLock = true;
+                DB::table('qa_threads')->where('id', $thread->id)->delete();
+            }
+        });
+
+        $this->actingAs($answerer)->post(route('qa-board.replies.store', $thread), ['body' => '回答本文'])
+            ->assertNotFound();
+        $this->assertTrue($removedBeforeLock);
+        $this->assertDatabaseMissing('qa_replies', ['qa_thread_id' => $thread->id]);
+        $this->assertDatabaseCount('notification_dispatches', 0);
     }
 
     public function test_other_student_and_coach_cannot_delete_thread(): void

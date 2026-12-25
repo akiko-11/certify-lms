@@ -22,7 +22,6 @@ use App\UseCases\QaThread\UnresolveAction;
 use App\UseCases\QaThread\UpdateAction;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\Gate;
 use Illuminate\View\View;
 
 /**
@@ -138,12 +137,11 @@ class QaThreadController extends Controller
         QaThread $thread,
         DestroyAction $action
     ): RedirectResponse|Response {
-        // 削除権限と削除不可の理由を確認
-        $authorization = Gate::inspect('delete', $thread);
+        $authorization = $action($thread, request()->user());
 
         // 回答がある場合は409とエラーメッセージを返す
         if ($authorization->denied() && $authorization->status() === 409) {
-            $message = '回答が付いているスレッドは削除できません。';
+            $message = $authorization->message();
 
             session()->flash('error', $message);
 
@@ -152,9 +150,6 @@ class QaThreadController extends Controller
 
         // その他の権限違反は403
         $authorization->authorize();
-
-        // スレッドを削除
-        $action($thread);
 
         // 管理者と受講生で削除後の遷移先を分ける
         $redirectRoute = request()->routeIs('admin.qa-board.destroy')
