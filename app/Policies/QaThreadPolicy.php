@@ -81,7 +81,7 @@ class QaThreadPolicy
      * 受講生は自分の公開済資格の質問のみ削除できる。
      * ただし回答がある場合は409で拒否する。
      */
-    public function delete(User $user, QaThread $thread): Response
+    public function delete(User $user, QaThread $thread, bool $lockReplies = false): Response
     {
         // 管理者は無条件で削除可能
         if ($user->role === UserRole::Admin) {
@@ -98,7 +98,11 @@ class QaThreadPolicy
         }
 
         // 回答がある場合は409
-        if ($thread->replies()->exists()) {
+        $hasReplies = $lockReplies
+            ? $thread->replies()->lockForUpdate()->first(['id']) !== null
+            : $thread->replies()->exists();
+
+        if ($hasReplies) {
             return Response::denyWithStatus(
                 409,
                 '回答が付いているスレッドは削除できません。'

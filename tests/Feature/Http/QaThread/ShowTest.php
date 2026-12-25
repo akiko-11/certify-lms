@@ -148,30 +148,34 @@ class ShowTest extends TestCase
             ->for($certification, 'certification')
             ->create();
 
-        QaReply::factory()
-            ->for($thread, 'thread')
-            ->for($replyAuthor1, 'user')
-            ->create([
-                'body' => '1件目の回答内容です。',
-            ]);
-
-        QaReply::factory()
-            ->for($thread, 'thread')
-            ->for($replyAuthor2, 'user')
-            ->create([
-                'body' => '2件目の回答内容です。',
-            ]);
+        $sameTime = now()->startOfSecond();
+        $laterId = (string) Str::ulid($sameTime->copy()->addSecond());
+        $earlierId = (string) Str::ulid($sameTime);
+        $first = QaReply::factory()->for($thread, 'thread')->for($replyAuthor1, 'user')->create([
+            'id' => $laterId,
+            'created_at' => $sameTime,
+            'body' => '同時刻でIDが大きい回答',
+        ]);
+        $second = QaReply::factory()->for($thread, 'thread')->for($replyAuthor2, 'user')->create([
+            'id' => $earlierId,
+            'created_at' => $sameTime,
+            'body' => '同時刻でIDが小さい回答',
+        ]);
+        $oldest = QaReply::factory()->for($thread, 'thread')->for($replyAuthor1, 'user')->create([
+            'id' => (string) Str::ulid($sameTime->copy()->addSeconds(2)),
+            'created_at' => $sameTime->copy()->subMinute(),
+            'body' => '最も古い回答',
+        ]);
 
         $this->actingAs($student)
             ->get(route('qa-board.show', $thread))
             ->assertOk()
-            ->assertViewHas('thread', function ($viewThread) use ($thread) {
+            ->assertViewHas('thread', function ($viewThread) use ($thread, $oldest, $first, $second) {
                 return $viewThread->id === $thread->id
-                    && (int) $viewThread->replies_count === 2
-                    && $viewThread->replies->count() === 2;
+                    && (int) $viewThread->replies_count === 3
+                    && $viewThread->replies->modelKeys() === [$oldest->id, $second->id, $first->id];
             })
-            ->assertSeeText('1件目の回答内容です。')
-            ->assertSeeText('2件目の回答内容です。');
+            ->assertSeeTextInOrder([$oldest->body, $second->body, $first->body]);
     }
 
     public function test_nonexistent_thread_returns_not_found(): void

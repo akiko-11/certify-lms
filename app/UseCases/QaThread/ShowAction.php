@@ -17,7 +17,7 @@ final class ShowAction
             ->load([
                 'user',
                 'certification',
-                'replies.user',
+                'replies' => fn ($replies) => $replies->orderBy('created_at')->orderBy('id')->with('user'),
             ])
             ->loadCount('replies');
     }
