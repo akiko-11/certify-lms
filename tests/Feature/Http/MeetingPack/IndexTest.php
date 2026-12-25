@@ -184,7 +184,7 @@ class IndexTest extends TestCase
         );
     }
 
-    public function test_index_sorts_by_order_across_statuses(): void
+    public function test_index_displays_published_packs_first(): void
     {
         $draft = MeetingPack::factory()->draft()->create([
             'sort_order' => 1,
@@ -208,10 +208,10 @@ class IndexTest extends TestCase
 
         $this->assertSame(
             [
-                $draft->id,
-                $archived->id,
                 $publishedFirst->id,
                 $publishedSecond->id,
+                $draft->id,
+                $archived->id,
             ],
             $response->viewData('plans')->pluck('id')->all(),
         );
@@ -283,9 +283,9 @@ class IndexTest extends TestCase
         );
     }
 
-    public function test_index_paginates_ten_packs_per_page(): void
+    public function test_index_paginates_twenty_packs_per_page(): void
     {
-        MeetingPack::factory()->count(11)->create();
+        MeetingPack::factory()->count(21)->create();
 
         $response = $this->getIndex();
 
@@ -293,16 +293,16 @@ class IndexTest extends TestCase
 
         $plans = $response->viewData('plans');
 
-        $this->assertSame(10, $plans->perPage());
-        $this->assertSame(10, $plans->count());
-        $this->assertSame(11, $plans->total());
+        $this->assertSame(20, $plans->perPage());
+        $this->assertSame(20, $plans->count());
+        $this->assertSame(21, $plans->total());
         $this->assertSame(1, $plans->currentPage());
         $this->assertSame(2, $plans->lastPage());
     }
 
     public function test_index_displays_remaining_packs_on_second_page(): void
     {
-        foreach (range(1, 11) as $order) {
+        foreach (range(1, 21) as $order) {
             $pack = MeetingPack::factory()->draft()->create([
                 'sort_order' => $order,
             ]);
@@ -326,7 +326,7 @@ class IndexTest extends TestCase
 
     public function test_index_preserves_filters_in_pagination_links(): void
     {
-        MeetingPack::factory()->published()->count(11)->create([
+        MeetingPack::factory()->published()->count(21)->create([
             'name' => '追加面談パック',
         ]);
 
@@ -360,7 +360,7 @@ class IndexTest extends TestCase
      */
     public function test_index_displays_empty_state_when_page_exceeds_last_page(int $page): void
     {
-        MeetingPack::factory()->count(11)->create();
+        MeetingPack::factory()->count(21)->create();
 
         $response = $this->getIndex([
             'page' => $page,
@@ -374,7 +374,7 @@ class IndexTest extends TestCase
         $this->assertSame($page, $plans->currentPage());
         $this->assertSame(2, $plans->lastPage());
         $this->assertSame(0, $plans->count());
-        $this->assertSame(11, $plans->total());
+        $this->assertSame(21, $plans->total());
     }
 
     public static function pageBeyondLastProvider(): array
