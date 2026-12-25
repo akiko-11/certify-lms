@@ -5,15 +5,17 @@ declare(strict_types=1);
 namespace App\Http\Requests\QaThread;
 
 use App\Enums\CertificationStatus;
+use App\Http\Requests\RestoresFormInput;
 use App\Models\QaThread;
-use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
 /**
  * 質問スレッドの新規投稿に関する認可と入力検証を行う。
  */
-class StoreRequest extends FormRequest
+class StoreRequest extends RestoresFormInput
 {
+    protected const TEXT_INPUT = ['certification_id', 'title', 'body'];
+
     public function authorize(): bool
     {
         return $this->user()?->can('create', QaThread::class) ?? false;

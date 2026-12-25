@@ -193,6 +193,11 @@ class UpdateTest extends TestCase
                     'body' => $case['message'],
                 ]);
 
+            $this->get(route('qa-board.replies.edit', [$thread, $reply]))
+                ->assertOk()
+                ->assertSeeText($case['message'])
+                ->assertDontSee('不正な値');
+
             // 不正な入力で更新されていない
             $this->assertDatabaseHas('qa_replies', [
                 'id' => $reply->id,

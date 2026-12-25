@@ -57,37 +57,47 @@
                     maxlength="100"
                     class="w-full text-sm py-2 pl-9 pr-3 rounded-md bg-white border border-ink-200 placeholder:text-ink-400 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
                 >
+                <x-form.error name="keyword" />
             </div>
 
-            <select
-                name="status"
-                class="text-sm py-2 px-3 rounded-md bg-white border border-ink-200 text-ink-900 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
-            >
-                <option value="">全ステータス</option>
-                @foreach (CertificationStatus::cases() as $s)
-                    <option value="{{ $s->value }}" @selected($status === $s->value)>{{ $s->label() }}</option>
-                @endforeach
-            </select>
+            <div class="min-w-0">
+                <select
+                    name="status"
+                    class="w-full text-sm py-2 px-3 rounded-md bg-white border border-ink-200 text-ink-900 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
+                >
+                    <option value="">全ステータス</option>
+                    @foreach (CertificationStatus::cases() as $s)
+                        <option value="{{ $s->value }}" @selected($status === $s->value)>{{ $s->label() }}</option>
+                    @endforeach
+                </select>
+                <x-form.error name="status" />
+            </div>
 
-            <select
-                name="category_id"
-                class="text-sm py-2 px-3 rounded-md bg-white border border-ink-200 text-ink-900 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
-            >
-                <option value="">全カテゴリ</option>
-                @foreach ($categories as $c)
-                    <option value="{{ $c->id }}" @selected($categoryId === $c->id)>{{ $c->name }}</option>
-                @endforeach
-            </select>
+            <div class="min-w-0">
+                <select
+                    name="category_id"
+                    class="w-full text-sm py-2 px-3 rounded-md bg-white border border-ink-200 text-ink-900 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
+                >
+                    <option value="">全カテゴリ</option>
+                    @foreach ($categories as $c)
+                        <option value="{{ $c->id }}" @selected($categoryId === $c->id)>{{ $c->name }}</option>
+                    @endforeach
+                </select>
+                <x-form.error name="category_id" />
+            </div>
 
-            <select
-                name="difficulty"
-                class="text-sm py-2 px-3 rounded-md bg-white border border-ink-200 text-ink-900 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
-            >
-                <option value="">全難易度</option>
-                @foreach (CertificationDifficulty::cases() as $d)
-                    <option value="{{ $d->value }}" @selected($difficulty === $d->value)>{{ $d->label() }}</option>
-                @endforeach
-            </select>
+            <div class="min-w-0">
+                <select
+                    name="difficulty"
+                    class="w-full text-sm py-2 px-3 rounded-md bg-white border border-ink-200 text-ink-900 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
+                >
+                    <option value="">全難易度</option>
+                    @foreach (CertificationDifficulty::cases() as $d)
+                        <option value="{{ $d->value }}" @selected($difficulty === $d->value)>{{ $d->label() }}</option>
+                    @endforeach
+                </select>
+                <x-form.error name="difficulty" />
+            </div>
 
             <div class="flex items-center gap-2">
                 <x-button type="submit" variant="primary">
@@ -98,6 +108,7 @@
                     <x-link-button href="{{ route('admin.certifications.index') }}" variant="ghost">クリア</x-link-button>
                 @endif
             </div>
+            <x-form.error name="page" class="sm:col-span-full" />
         </form>
     </x-card>
 

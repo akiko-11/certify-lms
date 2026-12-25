@@ -160,7 +160,7 @@ class UpdateTest extends TestCase
     #[DataProvider('invalidUpdateCases')]
     public function test_invalid_update_is_rejected_without_saving(
         string $field,
-        ?string $invalidValue,
+        array|string|null $invalidValue,
         string $expectedMessage
     ): void {
         $author = User::factory()->student()->create();
@@ -186,6 +186,14 @@ class UpdateTest extends TestCase
             ->assertSessionHasErrors([
                 $field => $expectedMessage,
             ]);
+
+        $form = $this->get(route('qa-board.edit', $thread))
+            ->assertOk()
+            ->assertSeeText($expectedMessage)
+            ->assertDontSee('不正な配列');
+        if (is_array($invalidValue)) {
+            $form->assertSee($data['title']);
+        }
 
         // バリデーションエラー時は更新されない
         $this->assertDatabaseHas('qa_threads', [
@@ -256,11 +264,12 @@ class UpdateTest extends TestCase
     }
 
     /**
-     * @return array<string, array{0: string, 1: ?string, 2: string}>
+     * @return array<string, array{0: string, 1: array|string|null, 2: string}>
      */
     public static function invalidUpdateCases(): array
     {
         return [
+            '本文が配列' => ['body', ['不正な配列'], '本文は文字列で入力してください。'],
             'タイトルが未入力' => [
                 'title',
                 '',

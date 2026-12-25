@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace App\Http\Requests\Auth;
 
 use App\Enums\UserRole;
+use App\Http\Requests\RestoresFormInput;
 use App\Models\Invitation;
-use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * オンボーディングフォーム(初回パスワード設定 + プロフィール入力)のリクエスト。
@@ -14,8 +14,10 @@ use Illuminate\Foundation\Http\FormRequest;
  * 認可は署名付き URL に委ねるため `authorize()` は常に true。
  * コーチ宛て招待の場合は固定面談 URL(`meeting_url`)の入力を必須化し、受講生宛てでは表示しない。
  */
-class OnboardingRequest extends FormRequest
+class OnboardingRequest extends RestoresFormInput
 {
+    protected const TEXT_INPUT = ['name', 'bio', 'meeting_url'];
+
     public function authorize(): bool
     {
         return true;

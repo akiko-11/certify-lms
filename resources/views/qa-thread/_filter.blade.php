@@ -40,6 +40,7 @@
                 {{ $label }}
             </button>
         @endforeach
+        <x-form.error name="status" />
     </div>
 
     {{-- certification chips --}}
@@ -67,6 +68,7 @@
                 @endif
             </a>
         @endforeach
+        <x-form.error name="certification_id" class="basis-full" />
     </div>
 
     <div class="flex-1"></div>
@@ -83,5 +85,7 @@
             class="w-full text-[13px] py-2 pl-9 pr-3 rounded-md bg-white border border-default placeholder:text-ink-400 focus:outline-none focus:border-primary-400 focus:ring-2 focus:ring-primary-500/15 transition-colors"
             aria-label="タイトル・本文・回答を検索"
         >
+        <x-form.error name="keyword" />
     </div>
+    <x-form.error name="page" class="basis-full" />
 </form>

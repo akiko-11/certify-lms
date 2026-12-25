@@ -4,17 +4,21 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\MockExam;
 
+use App\Http\Requests\RestoresFormInput;
 use App\Models\Certification;
 use App\Models\MockExam;
-use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * 模試マスタの新規作成リクエスト。
  *
  * `passing_score` は 1..100 の整数(百分率)。`is_published` は受け付けず、必ず draft で INSERT する。
  */
-class StoreRequest extends FormRequest
+class StoreRequest extends RestoresFormInput
 {
+    protected const TEXT_INPUT = ['certification_id', 'title', 'description'];
+
+    protected const NUMERIC_INPUT = ['order', 'passing_score'];
+
     public function authorize(): bool
     {
         $certificationId = $this->input('certification_id');

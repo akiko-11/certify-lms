@@ -318,6 +318,27 @@ class OnboardingTest extends TestCase
         ]);
     }
 
+    public function test_invalid_profile_input_renders_the_signed_form_without_restoring_secrets(): void
+    {
+        $invitation = $this->freshInvitation();
+        $form = $this->signedShowUrl($invitation);
+
+        $this->from($form)->post($this->postUrl($invitation), [
+            'name' => '復元する氏名',
+            'bio' => ['不正な配列'],
+            'password' => 'secret-pass',
+            'password_confirmation' => 'secret-pass',
+        ])->assertRedirect($form)
+            ->assertSessionHas('_old_input', ['name' => '復元する氏名']);
+
+        $this->get($form)->assertOk()
+            ->assertSee('復元する氏名')
+            ->assertSeeText('自己紹介 は文字列で指定してください。')
+            ->assertDontSee('不正な配列');
+        $this->assertSame(InvitationStatus::Pending, $invitation->fresh()->status);
+        $this->assertSame(UserStatus::Invited, $invitation->user->fresh()->status);
+    }
+
     public function test_store_requires_meeting_url_for_coach_invitation(): void
     {
         $invitation = $this->freshInvitation(role: UserRole::Coach);

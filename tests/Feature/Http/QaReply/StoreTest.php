@@ -203,6 +203,11 @@ class StoreTest extends TestCase
                     'body' => $case['message'],
                 ]);
 
+            $this->get(route('qa-board.show', $thread))
+                ->assertOk()
+                ->assertSeeText($case['message'])
+                ->assertDontSee('不正な値');
+
             // バリデーションエラー時は保存されない
             $this->assertDatabaseCount('qa_replies', 0);
         }

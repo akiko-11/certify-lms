@@ -134,6 +134,7 @@
                         </div>
                         <div class="text-[11px] text-primary-700 mt-0.5">担当コーチは自動で割り当てられます</div>
                     </div>
+                    <x-form.error name="scheduled_at" />
                 </div>
 
                 <div class="mt-4">
@@ -145,7 +146,7 @@
                     <p class="mt-1 text-[11px] text-ink-500">事前に伝えておくとコーチが準備して臨めます。</p>
                 </div>
 
-                <input type="hidden" name="scheduled_at" data-scheduled-input value="" />
+                <input type="hidden" name="scheduled_at" data-scheduled-input value="{{ $errors->has('scheduled_at') ? '' : old('scheduled_at') }}" />
 
                 <div class="mt-4">
                     <button type="submit"

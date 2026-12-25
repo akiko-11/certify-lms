@@ -4,8 +4,8 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\QaThread;
 
+use App\Http\Requests\RestoresFormInput;
 use App\Models\QaThread;
-use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * 質問スレッドの編集に関する認可と入力検証を行う。
@@ -13,8 +13,10 @@ use Illuminate\Foundation\Http\FormRequest;
  * 投稿者本人のみ更新可能とし、
  * 資格IDの変更要求は拒否する。
  */
-class UpdateRequest extends FormRequest
+class UpdateRequest extends RestoresFormInput
 {
+    protected const TEXT_INPUT = ['title', 'body'];
+
     public function authorize(): bool
     {
         $thread = $this->route('thread');

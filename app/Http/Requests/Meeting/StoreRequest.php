@@ -5,9 +5,9 @@ declare(strict_types=1);
 namespace App\Http\Requests\Meeting;
 
 use App\Http\Controllers\MeetingController;
+use App\Http\Requests\RestoresFormInput;
 use App\Models\Enrollment;
 use App\Models\Meeting;
-use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * 受講生の面談予約作成リクエスト。
@@ -17,8 +17,10 @@ use Illuminate\Foundation\Http\FormRequest;
  *
  * @see MeetingController::store()
  */
-class StoreRequest extends FormRequest
+class StoreRequest extends RestoresFormInput
 {
+    protected const TEXT_INPUT = ['scheduled_at', 'topic'];
+
     public function authorize(): bool
     {
         $user = $this->user();
@@ -42,6 +44,7 @@ class StoreRequest extends FormRequest
     {
         return [
             'scheduled_at' => [
+                'bail',
                 'required',
                 'date',
                 'after:now',

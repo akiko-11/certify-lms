@@ -58,27 +58,34 @@
                     maxlength="100"
                     class="w-full text-sm py-2 pl-9 pr-3 rounded-md bg-white border border-ink-200 placeholder:text-ink-400 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
                 >
+                <x-form.error name="keyword" />
             </div>
 
-            <select
-                name="role"
-                class="text-sm py-2 px-3 rounded-md bg-white border border-ink-200 text-ink-900 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
-            >
-                <option value="">全ロール</option>
-                @foreach (UserRole::cases() as $r)
-                    <option value="{{ $r->value }}" @selected($role === $r->value)>{{ $r->label() }}</option>
-                @endforeach
-            </select>
+            <div class="min-w-0">
+                <select
+                    name="role"
+                    class="w-full text-sm py-2 px-3 rounded-md bg-white border border-ink-200 text-ink-900 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
+                >
+                    <option value="">全ロール</option>
+                    @foreach (UserRole::cases() as $r)
+                        <option value="{{ $r->value }}" @selected($role === $r->value)>{{ $r->label() }}</option>
+                    @endforeach
+                </select>
+                <x-form.error name="role" />
+            </div>
 
-            <select
-                name="status"
-                class="text-sm py-2 px-3 rounded-md bg-white border border-ink-200 text-ink-900 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
-            >
-                <option value="">全ステータス</option>
-                @foreach (UserStatus::cases() as $s)
-                    <option value="{{ $s->value }}" @selected($status === $s->value)>{{ $s->label() }}</option>
-                @endforeach
-            </select>
+            <div class="min-w-0">
+                <select
+                    name="status"
+                    class="w-full text-sm py-2 px-3 rounded-md bg-white border border-ink-200 text-ink-900 focus:outline-none focus:border-primary-500 focus:ring-2 focus:ring-primary-500/20 transition-colors"
+                >
+                    <option value="">全ステータス</option>
+                    @foreach (UserStatus::cases() as $s)
+                        <option value="{{ $s->value }}" @selected($status === $s->value)>{{ $s->label() }}</option>
+                    @endforeach
+                </select>
+                <x-form.error name="status" />
+            </div>
 
             <div class="flex items-center gap-2">
                 <x-button type="submit" variant="primary">
@@ -89,6 +96,7 @@
                     <x-link-button href="{{ route('admin.users.index') }}" variant="ghost">クリア</x-link-button>
                 @endif
             </div>
+            <x-form.error name="page" class="sm:col-span-full" />
         </form>
     </x-card>
 
