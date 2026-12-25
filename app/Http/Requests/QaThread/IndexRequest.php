@@ -5,14 +5,14 @@ declare(strict_types=1);
 namespace App\Http\Requests\QaThread;
 
 use App\Enums\QaThreadStatus;
+use App\Http\Requests\SearchFilterRequest;
 use App\Models\QaThread;
-use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
 
 /**
  * 質問掲示板の一覧検索条件を検証する。
  */
-class IndexRequest extends FormRequest
+class IndexRequest extends SearchFilterRequest
 {
     public function authorize(): bool
     {

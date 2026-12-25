@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\AiChat;
 
-use Illuminate\Foundation\Http\FormRequest;
+use App\Http\Requests\RestoresFormInput;
 
-final class UpdateConversationRequest extends FormRequest
+final class UpdateConversationRequest extends RestoresFormInput
 {
+    protected const TEXT_INPUT = ['title'];
+
     public function authorize(): bool
     {
         return $this->user()->can('update', $this->route('conversation'));

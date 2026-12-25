@@ -34,6 +34,8 @@ class IndexValidationTest extends TestCase
             ->assertSessionHasErrors([
                 $field => $expectedMessage,
             ]);
+
+        $this->get($indexUrl)->assertOk()->assertSeeText($expectedMessage);
     }
 
     /**

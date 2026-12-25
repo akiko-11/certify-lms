@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\AiChat;
 
-use Illuminate\Foundation\Http\FormRequest;
+use App\Http\Requests\RestoresFormInput;
 use Illuminate\Validation\Rule;
 
-final class StoreConversationRequest extends FormRequest
+final class StoreConversationRequest extends RestoresFormInput
 {
+    protected const TEXT_INPUT = ['message'];
+
     public function rules(): array
     {
         return [

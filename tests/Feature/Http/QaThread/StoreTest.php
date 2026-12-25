@@ -110,7 +110,7 @@ class StoreTest extends TestCase
     #[DataProvider('invalidFieldCases')]
     public function test_invalid_input_is_rejected_without_saving(
         string $field,
-        ?string $invalidValue,
+        array|string|null $invalidValue,
         string $expectedMessage
     ): void {
         $student = User::factory()->student()->create();
@@ -128,6 +128,14 @@ class StoreTest extends TestCase
             ->assertSessionHasErrors([
                 $field => $expectedMessage,
             ]);
+
+        $form = $this->get(route('qa-board.create'))
+            ->assertOk()
+            ->assertSeeText($expectedMessage)
+            ->assertDontSee('不正な配列');
+        if (is_array($invalidValue)) {
+            $form->assertSee($data['title']);
+        }
 
         // バリデーションエラー時は保存しない
         $this->assertDatabaseCount('qa_threads', 0);
@@ -202,11 +210,12 @@ class StoreTest extends TestCase
     }
 
     /**
-     * @return array<string, array{0: string, 1: ?string, 2: string}>
+     * @return array<string, array{0: string, 1: array|string|null, 2: string}>
      */
     public static function invalidFieldCases(): array
     {
         return [
+            '本文が配列' => ['body', ['不正な配列'], '本文は文字列で入力してください。'],
             '資格が未選択' => [
                 'certification_id',
                 null,

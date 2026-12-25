@@ -4,14 +4,16 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\QaReply;
 
+use App\Http\Requests\RestoresFormInput;
 use App\Models\QaReply;
-use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * 質問掲示板の回答編集に関する認可と入力検証を行う。
  */
-class UpdateRequest extends FormRequest
+class UpdateRequest extends RestoresFormInput
 {
+    protected const TEXT_INPUT = ['body'];
+
     public function authorize(): bool
     {
         $reply = $this->route('reply');

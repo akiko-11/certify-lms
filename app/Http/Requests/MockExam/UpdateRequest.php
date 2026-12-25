@@ -4,14 +4,18 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\MockExam;
 
+use App\Http\Requests\RestoresFormInput;
 use App\Models\MockExam;
-use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * 模試マスタの更新リクエスト。`certification_id` は不可変なので受け付けない。
  */
-class UpdateRequest extends FormRequest
+class UpdateRequest extends RestoresFormInput
 {
+    protected const TEXT_INPUT = ['title', 'description'];
+
+    protected const NUMERIC_INPUT = ['order', 'passing_score'];
+
     public function authorize(): bool
     {
         $mockExam = $this->route('mockExam');

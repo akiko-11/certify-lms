@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace App\Http\Requests\Meeting;
 
 use App\Http\Controllers\MeetingController;
+use App\Http\Requests\RestoresFormInput;
 use App\Models\Meeting;
-use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * 担当コーチによる面談メモ作成・更新リクエスト。
@@ -15,8 +15,10 @@ use Illuminate\Foundation\Http\FormRequest;
  *
  * @see MeetingController::upsertMemo()
  */
-class UpsertMemoRequest extends FormRequest
+class UpsertMemoRequest extends RestoresFormInput
 {
+    protected const TEXT_INPUT = ['body'];
+
     public function authorize(): bool
     {
         $meeting = $this->route('meeting');

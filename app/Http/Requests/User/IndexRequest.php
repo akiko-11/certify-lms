@@ -5,16 +5,17 @@ declare(strict_types=1);
 namespace App\Http\Requests\User;
 
 use App\Enums\UserStatus;
+use App\Http\Requests\SearchFilterRequest;
 use App\Models\User;
-use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Rules\Enum;
 
 /**
  * 管理者ユーザー一覧 (`GET /admin/users`) の検索条件を受け取る FormRequest。
  *
  * ロール / ステータス(4 値) / キーワード(name / email 部分一致) / ページネーション。
  */
-class IndexRequest extends FormRequest
+class IndexRequest extends SearchFilterRequest
 {
     public function authorize(): bool
     {
@@ -43,6 +44,17 @@ class IndexRequest extends FormRequest
             'keyword' => '検索キーワード',
             'role' => 'ロール',
             'status' => 'ステータス',
+            'page' => 'ページ番号',
+        ];
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function messages(): array
+    {
+        return [
+            'status.'.Enum::class => '有効なステータスを選択してください。',
         ];
     }
 }

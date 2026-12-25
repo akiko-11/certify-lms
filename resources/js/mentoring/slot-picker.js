@@ -57,6 +57,15 @@ class SlotPicker {
 
         this.bindEvents();
         this.renderCalendar();
+
+        const previousTime = this.scheduledInput?.value;
+        if (previousTime) {
+            const date = new Date(previousTime.replace(' ', 'T'));
+            if (!Number.isNaN(date.getTime())) {
+                this.cursor = new Date(date.getFullYear(), date.getMonth(), 1);
+                void this.selectDate(date, date.getHours());
+            }
+        }
     }
 
     bindEvents() {
@@ -134,7 +143,7 @@ class SlotPicker {
         return cell;
     }
 
-    async selectDate(date) {
+    async selectDate(date, restoreHour = null) {
         this.selectedDate = new Date(date);
         this.selectedSlot = null;
         this.renderCalendar();
@@ -156,7 +165,15 @@ class SlotPicker {
                 ? this.slotCache.get(key)
                 : (await getJson(`${this.endpoint}?date=${encodeURIComponent(key)}`)).slots ?? [];
             this.slotCache.set(key, slots);
-            this.renderSlots(slots);
+            if (key !== ymd(this.selectedDate)) {
+                return;
+            }
+            const restoredSlot = slots.find((slot) => slot.available_coach_count > 0 && new Date(slot.slot_start).getHours() === restoreHour);
+            if (restoredSlot) {
+                this.selectSlot(restoredSlot);
+            } else {
+                this.renderSlots(slots);
+            }
         } catch (error) {
             this.slotsRoot.innerHTML = `<div class="col-span-2 text-sm text-danger-600 py-4 text-center">空き枠の取得に失敗しました。再度お試しください。</div>`;
         }

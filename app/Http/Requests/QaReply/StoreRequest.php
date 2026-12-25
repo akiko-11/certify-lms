@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace App\Http\Requests\QaReply;
 
+use App\Http\Requests\RestoresFormInput;
 use App\Models\QaReply;
 use App\Models\QaThread;
-use Illuminate\Foundation\Http\FormRequest;
 
-class StoreRequest extends FormRequest
+class StoreRequest extends RestoresFormInput
 {
+    protected const TEXT_INPUT = ['body'];
+
     /**
      * 回答投稿の認可を判定する。
      */

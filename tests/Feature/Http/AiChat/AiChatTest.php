@@ -59,6 +59,32 @@ final class AiChatTest extends TestCase
         $this->assertDatabaseCount('ai_chat_daily_usages', 0);
     }
 
+    public function test_invalid_html_conversation_forms_render_without_restoring_arrays(): void
+    {
+        $this->actingAs(User::factory()->student()->inProgress()->create());
+        $index = route('ai-chat.index');
+
+        $this->from($index)->post(route('ai-chat.conversations.store'), [
+            'source' => 'full-screen',
+            'message' => ['不正な配列'],
+        ])->assertRedirect($index)->assertSessionHasErrors('message');
+        $this->get($index)->assertOk()->assertSee('id="message-error"', false)
+            ->assertDontSee('不正な配列');
+        $this->assertDatabaseCount('ai_chat_conversations', 0);
+
+        $this->post(route('ai-chat.conversations.store'), ['source' => 'full-screen'])
+            ->assertRedirect();
+        $conversation = AiChatConversation::query()->sole();
+        $detail = route('ai-chat.conversations.show', $conversation);
+        $this->from($detail)->patch(route('ai-chat.conversations.update', $conversation), [
+            'title' => ['不正な配列'],
+        ])->assertRedirect($detail)->assertSessionHasErrors('title');
+        $this->get($detail)->assertOk()->assertSee('id="title-error"', false)
+            ->assertSee($conversation->title)->assertDontSee('不正な配列');
+        $this->assertSame($conversation->title, $conversation->fresh()->title);
+        $this->assertDatabaseCount('ai_chat_messages', 0);
+    }
+
     public function test_feature_availability_and_navigation(): void
     {
         $student = User::factory()->student()->inProgress()->create(['name' => '山田 太郎']);
