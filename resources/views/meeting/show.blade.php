@@ -13,8 +13,8 @@
 
     $user = auth()->user();
     $isCoach = $user?->role === UserRole::Coach;
-    $isOwner = $meeting->student_id === $user?->id || $meeting->coach_id === $user?->id;
-    $canCancel = $isOwner && $meeting->status === MeetingStatus::Reserved && $meeting->scheduled_at->greaterThan(now());
+    $canJoin = $user?->can('join', $meeting);
+    $canCancel = $user?->can('cancel', $meeting) && $meeting->scheduled_at->greaterThan(now());
     $canEditMemo = $isCoach && $meeting->coach_id === $user->id && in_array($meeting->status, [MeetingStatus::Reserved, MeetingStatus::Completed], true);
 @endphp
 
@@ -52,7 +52,7 @@
                 <p class="text-sm text-ink-700 whitespace-pre-wrap">{{ $meeting->topic }}</p>
             </x-card>
 
-            @if ($meeting->status === MeetingStatus::Reserved && $meeting->meeting_url_snapshot)
+            @if ($canJoin && $meeting->meeting_url_snapshot)
                 <x-card padding="md" shadow="sm">
                     <x-slot:header>
                         <h2 class="text-sm font-bold text-ink-900">面談 URL</h2>
@@ -69,7 +69,7 @@
                     </div>
                     <p class="mt-2 text-[11px] text-ink-500">面談開始時刻になったら上記の URL から入室してください。</p>
                 </x-card>
-            @elseif ($meeting->status === MeetingStatus::Reserved && ! $meeting->meeting_url_snapshot)
+            @elseif ($canJoin)
                 <x-alert type="warning">
                     <x-slot:title>面談 URL が未設定です</x-slot:title>
                     担当コーチが面談 URL を未設定の状態です。コーチへ連絡し、設定を依頼してください。

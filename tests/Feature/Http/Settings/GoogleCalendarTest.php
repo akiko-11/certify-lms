@@ -76,7 +76,8 @@ class GoogleCalendarTest extends TestCase
             'redirect_path' => 'https://example.test',
         ]);
 
-        $this->get($callback)->assertRedirect(route('settings.availability.index'))->assertSessionHas('success');
+        $this->get($callback)->assertRedirect(route('settings.availability.index'))
+            ->assertSessionHas('success', 'Googleカレンダーとの連携が完了しました。');
         $this->assertDatabaseHas('google_credentials', [
             'user_id' => $coach->id,
             'google_account_id' => 'google-account',
@@ -84,7 +85,8 @@ class GoogleCalendarTest extends TestCase
         ]);
         $this->assertTrue($coach->googleCredential()->firstOrFail()->expires_at->equalTo(now()->addHour()));
 
-        $this->get($callback)->assertRedirect(route('settings.availability.index'))->assertSessionHas('error');
+        $this->get($callback)->assertRedirect(route('settings.availability.index'))
+            ->assertSessionHas('error', '連携情報を確認できませんでした。再度お試しください。');
         $this->assertDatabaseCount('google_credentials', 1);
     }
 
@@ -113,7 +115,8 @@ class GoogleCalendarTest extends TestCase
         ]))->assertSessionHas('error');
         $this->withState($coach)->get(route('settings.google-calendar.callback', [
             'state' => 'fixture-state', 'error' => 'access_denied',
-        ]))->assertSessionHas('error')->assertSessionMissing('google_calendar.authorization');
+        ]))->assertSessionHas('error', 'Googleカレンダーとの連携がキャンセルされました。')
+            ->assertSessionMissing('google_calendar.authorization');
 
         $this->assertSame('old-access-token', $credential->fresh()->access_token);
     }

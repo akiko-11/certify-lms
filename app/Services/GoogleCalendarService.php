@@ -65,7 +65,7 @@ class GoogleCalendarService
         if (! is_array($authorization) || ! is_string($state)
             || ($authorization['coach_id'] ?? null) !== $coach->getKey()
             || ! hash_equals($authorization['state'], $state)) {
-            throw new GoogleCalendarException('認可リクエストを確認できませんでした。連携をやり直してください。');
+            throw new GoogleCalendarException('連携情報を確認できませんでした。再度お試しください。');
         }
 
         $session->forget(self::SESSION_KEY);
@@ -76,7 +76,7 @@ class GoogleCalendarService
 
         $code = $query['code'] ?? null;
         if (array_key_exists('error', $query) || ! $this->hasValue($code)) {
-            throw new GoogleCalendarException('Googleカレンダーの連携は完了しませんでした。');
+            throw new GoogleCalendarException('Googleカレンダーとの連携がキャンセルされました。');
         }
 
         $client = $this->configuredClient();
