@@ -35,7 +35,6 @@ class DatabaseSeeder extends Seeder
             QuizAnsweringSeeder::class,
             MockExamSeeder::class,
             ChatSeeder::class,
-            ChatSeeder::class,
             QaThreadSeeder::class,
             NotificationSeeder::class,
             AnnouncementSeeder::class,

@@ -6,6 +6,7 @@ namespace App\Policies;
 
 use App\Enums\MeetingStatus;
 use App\Enums\UserRole;
+use App\Enums\UserStatus;
 use App\Models\Meeting;
 use App\Models\User;
 
@@ -15,7 +16,7 @@ use App\Models\User;
  * - viewAny: 全ロール true(取得スコープは IndexAction 側で coach_id / student_id 単位に絞る)
  * - view: 当事者(coach / student)または admin のみ
  * - create: 受講生のみ(コーチは自動割当の被選出側、admin は介入なし)
- * - cancel: 当事者かつ reserved 状態の Meeting のみ
+ * - cancel: 当事者かつ reserved 状態の Meeting のみ(受講生は受講中に限る)
  * - upsertMemo: 担当コーチかつ reserved / completed 状態(canceled の Meeting にはメモを残せない)
  */
 class MeetingPolicy
@@ -39,9 +40,16 @@ class MeetingPolicy
         return $user->role === UserRole::Student;
     }
 
+    public function join(User $user, Meeting $meeting): bool
+    {
+        return $meeting->status === MeetingStatus::Reserved
+            && ($user->role !== UserRole::Student || $user->status === UserStatus::InProgress)
+            && $this->view($user, $meeting);
+    }
+
     public function cancel(User $user, Meeting $meeting): bool
     {
-        if ($meeting->status !== MeetingStatus::Reserved) {
+        if (! $this->join($user, $meeting)) {
             return false;
         }
 

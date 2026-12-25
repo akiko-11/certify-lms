@@ -14,7 +14,7 @@ use Illuminate\Pagination\LengthAwarePaginator;
  */
 final class IndexAction
 {
-    private const PER_PAGE = 20;
+    private const PER_PAGE = 10;
 
     public function __invoke(
         ?string $keyword = null,
@@ -42,12 +42,7 @@ final class IndexAction
             $query->where('status', $status->value);
         }
 
-        $query->orderByRaw(
-            'CASE WHEN status = ? THEN 0 ELSE 1 END ASC',
-            [MeetingPackStatus::Published->value],
-        )
-            ->ordered()
-            ->orderByDesc('id');
+        $query->ordered()->orderByDesc('id');
 
         // オフセットが PHP の整数範囲を超えるページも空一覧として返す。
         $plans = $page - 1 > intdiv(PHP_INT_MAX, self::PER_PAGE)

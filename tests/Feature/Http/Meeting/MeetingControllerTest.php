@@ -6,6 +6,7 @@ namespace Tests\Feature\Http\Meeting;
 
 use App\Enums\MeetingQuotaTransactionType;
 use App\Enums\MeetingStatus;
+use App\Enums\UserStatus;
 use App\Models\Certification;
 use App\Models\CoachAvailability;
 use App\Models\Enrollment;
@@ -702,6 +703,50 @@ class MeetingControllerTest extends TestCase
             'related_meeting_id' => $meeting->id,
             'type' => MeetingQuotaTransactionType::Refunded->value,
             'amount' => 1,
+        ]);
+    }
+
+    public function test_graduated_student_can_view_own_meeting_but_cannot_join_or_cancel(): void
+    {
+        $student = User::factory()->student()->inProgress()->create(['max_meetings' => 5]);
+        $meeting = Meeting::factory()->reserved()->forStudent($student)->create([
+            'scheduled_at' => now()->addDay()->startOfHour(),
+            'meeting_url_snapshot' => 'https://meet.example.test/reserved-meeting',
+        ]);
+        MeetingQuotaTransaction::create([
+            'user_id' => $student->id,
+            'type' => MeetingQuotaTransactionType::Consumed,
+            'amount' => -1,
+            'related_meeting_id' => $meeting->id,
+            'occurred_at' => now(),
+        ]);
+
+        $detailUrl = route('meetings.show', $meeting);
+        $cancelUrl = route('meetings.cancel', $meeting);
+        $this->actingAs($student)->get($detailUrl)->assertOk()
+            ->assertSee($meeting->meeting_url_snapshot)
+            ->assertSee($cancelUrl);
+        $this->actingAs($meeting->coach)->get($detailUrl)->assertOk()
+            ->assertSee($meeting->meeting_url_snapshot)
+            ->assertSee($cancelUrl);
+
+        $student->update(['status' => UserStatus::Graduated]);
+        $this->actingAs($student->refresh())->get($detailUrl)->assertOk()
+            ->assertDontSee($meeting->meeting_url_snapshot)
+            ->assertDontSee($cancelUrl);
+
+        $quota = app(MeetingQuotaService::class);
+        $this->assertSame(4, $quota->remaining($student));
+        $this->post($cancelUrl)->assertForbidden();
+
+        $meeting->refresh();
+        $this->assertSame(MeetingStatus::Reserved, $meeting->status);
+        $this->assertNull($meeting->canceled_at);
+        $this->assertNull($meeting->canceled_by_user_id);
+        $this->assertSame(4, $quota->remaining($student->fresh()));
+        $this->assertDatabaseMissing('meeting_quota_transactions', [
+            'related_meeting_id' => $meeting->id,
+            'type' => MeetingQuotaTransactionType::Refunded->value,
         ]);
     }
 

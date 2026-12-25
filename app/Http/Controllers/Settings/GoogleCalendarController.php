@@ -29,7 +29,7 @@ final class GoogleCalendarController extends Controller
             return $this->settings()->with('error', $failure->getMessage());
         }
 
-        return $this->settings()->with('success', 'Googleカレンダーと連携しました。');
+        return $this->settings()->with('success', 'Googleカレンダーとの連携が完了しました。');
     }
 
     public function destroy(Request $request, GoogleCalendarService $calendar): RedirectResponse
