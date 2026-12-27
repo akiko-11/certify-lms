@@ -152,6 +152,8 @@ class IndexValidationTest extends TestCase
         $index = route('admin.meeting-packs.index');
         $users = route('admin.users.index');
         $keyword = str_repeat('a', 101);
+        $invalidUserSearch = route('admin.users.index', ['keyword' => $keyword]);
+        $keywordError = '検索キーワード は 100 文字以内で入力してください。';
 
         $this->actingAs($admin);
 
@@ -162,10 +164,10 @@ class IndexValidationTest extends TestCase
         }
 
         $this->from($users)
-            ->get(route('admin.users.index', ['keyword' => $keyword]))
+            ->get($invalidUserSearch)
             ->assertRedirect($users)
-            ->assertSessionHasErrors('keyword')
-            ->assertSessionHas('_old_input', ['keyword' => $keyword]);
+            ->assertSessionHasErrors(['keyword' => $keywordError])
+            ->assertSessionMissing('_old_input');
 
         $response = $this->get($index)
             ->assertOk()
@@ -174,6 +176,12 @@ class IndexValidationTest extends TestCase
         if (! $indexErrorPending) {
             $response->assertDontSee('id="keyword-error"', false);
         }
+
+        // 面談パックを先に開くパターンとは別に、ユーザー一覧への復帰を確認する。
+        $this->followingRedirects()->get($invalidUserSearch)
+            ->assertOk()
+            ->assertSeeText($keywordError)
+            ->assertDontSee($keyword);
     }
 
     public static function keywordErrorSequenceProvider(): array
